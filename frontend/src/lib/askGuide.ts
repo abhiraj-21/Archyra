@@ -98,7 +98,7 @@ export interface WontWork {
   detail: string;
 }
 
-/** Questions that will be refused or that waste one of the user's questions, exactly as the spec words them. */
+/** Questions that will be refused or that waste the user's provider quota, as the spec words them. */
 export const WONT_WORK: readonly WontWork[] = [
   { title: 'Not about this repository', detail: 'General programming help, other projects, "write me a function", anything off-topic.' },
   { title: 'Asking the AI to change code', detail: '"Fix this bug", "refactor X". It explains code; it does not edit it.' },
@@ -115,6 +115,9 @@ export const WONT_WORK: readonly WontWork[] = [
   { title: 'Questions that depend on another conversation', detail: 'Each conversation is separate.' },
 ];
 
-/** What counts, in the words the spec uses; shown beside the composer and in the guide, next to the real remaining count. */
-export const COUNTING_NOTE =
-  'A question that reaches the AI uses one of your questions, even if the answer is "I can\'t tell". A question with no match in this repository is stopped first and isn\'t counted.';
+/**
+ * What happens to a question, shown beside the composer and in the guide. Ask AI has no allowance: the user's own provider key
+ * answers ("bring your own key"), so there is nothing to count here.
+ */
+export const PROVIDER_NOTE =
+  'Questions are sent to your AI provider and use your own quota, even if the answer is "I can\'t tell". A question with nothing relevant in this repository is stopped first and is not sent.';

@@ -21,7 +21,8 @@ async function openUpgrade(page: Page) {
     enabled: boolean;
     currency: string;
     prices: { period: string; amountPaise: number; autoRenewAvailable: boolean }[];
-    free: { repositoryAnalyses: number; aiQuestionsPerWeek: number };
+    free: { repositoryAnalyses: number };
+    aiQuestionsPerMinute: number;
     keepRepositories: number;
     graceDays: number;
   };
@@ -41,7 +42,9 @@ test.describe('the payment screen', () => {
     const plans = await openUpgrade(page);
     const table = page.getByRole('table', { name: 'Free and Premium compared' });
     await expect(table).toContainText(`${plans.free.repositoryAnalyses} in total`);
-    await expect(table).toContainText(`${plans.free.aiQuestionsPerWeek} per week`);
+    await expect(table).toContainText('With your own AI provider key'); // Ask AI is on both plans: no question allowance
+    await expect(table).toContainText(`Up to ${plans.aiQuestionsPerMinute} a minute`);
+    await expect(table).not.toContainText('per week');
     await expect(table).toContainText(`only your ${plans.keepRepositories} most recently used repositories`);
     await expect(table).toContainText(`${plans.graceDays}-day grace period`);
     await expect(table).toContainText('Coming soon');

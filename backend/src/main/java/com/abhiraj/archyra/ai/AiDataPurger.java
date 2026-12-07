@@ -17,7 +17,7 @@ class AiDataPurger {
 	private final AiIndexService index;
 	private final ConversationService conversations;
 
-	/** Conversations first: a question still being answered gets its quota unit back before its message is removed. */
+	/** Conversations first (a question still being answered goes with them), then the index and chunks. */
 	void purge(UUID analysisId) {
 		conversations.purge(analysisId);
 		index.purge(analysisId);

@@ -23,10 +23,10 @@ import com.abhiraj.archyra.user.Provider;
  * allowances (see {@code spec/account-deletion/spec.md}). The ledger holds, per identity key, only the per-type
  * {@code used_count}; a key is a keyed hash of the normalised email or of {@code provider:providerUserId}.
  *
- * <p>Rules: a deleted account <b>overwrites</b> what its keys remember with its current state (counts, weekly window
- * and repository links), while a restore or a merge only ever raises counts (a returning user gets the maximum over all
- * their keys; a weekly count is remembered with its window and only restored in that same week: after the next Monday
- * it is 0). Besides counts the ledger keeps the canonical URLs of the repositories the deleted account had paid for, so
+ * <p>Rules: a deleted account <b>overwrites</b> what its keys remember with its current state (counts and repository
+ * links), while a restore or a merge only ever raises counts (a returning user gets the maximum over all their keys).
+ * Only {@linkplain UsageType#metered() metered} types take part: rows of the retired {@code AI_QUERY} type are left as they
+ * are, readable and unused. Besides counts the ledger keeps the canonical URLs of the repositories the deleted account had paid for, so
  * they can come back as not-analysed entries (see {@code AnalysisRestoreService}); never any analysed content;
  * the plan is not stored (a returning user is FREE); nothing here reveals to a caller whether a key matched; and no key,
  * hash or raw value is ever logged. Every method that writes needs the caller's transaction ({@code MANDATORY}) so a
@@ -56,15 +56,13 @@ public class UsageLedgerService {
 	private final RetainedRepositoryRepository retained;
 	private final UserUsageRepository usage;
 	private final LedgerKeys keys;
-	private final UsageWindows windows;
 
 	UsageLedgerService(UsageLedgerRepository ledger, RetainedRepositoryRepository retained, UserUsageRepository usage,
-			UsageProperties properties, UsageWindows windows) {
+			UsageProperties properties) {
 		this.ledger = ledger;
 		this.retained = retained;
 		this.usage = usage;
 		this.keys = new LedgerKeys(properties.ledgerSecret());
-		this.windows = windows;
 	}
 
 	/** The key of an email (normalised as in {@link LedgerKeys#normalizeEmail}) followed by one key per identity. */
@@ -85,9 +83,8 @@ public class UsageLedgerService {
 
 	/**
 	 * Called inside the deletion transaction, before anything is removed: <b>overwrites</b> what every key remembers with
-	 * the account's current state. Per type the stored count becomes the account's current {@code used_count} (the row is
-	 * deleted when the account has none, a weekly row without a window counts as none); a weekly type is stored with the
-	 * window its count belongs to. The key's repository set is replaced too: its old rows go and one row per given
+	 * the account's current state. Per metered type the stored count becomes the account's current {@code used_count} (the
+	 * row is deleted when the account has none). The key's repository set is replaced too: its old rows go and one row per given
 	 * repository is inserted (a repository paid for twice is given twice). Overwriting, not taking the maximum, is what
 	 * keeps "restore, delete an entry (a credit comes back), delete the account again" from bringing the old higher count
 	 * back with the repository gone; the maximum rule belongs to restore and merge only.
@@ -97,13 +94,10 @@ public class UsageLedgerService {
 		Map<UsageType, UserUsage> rows = new EnumMap<>(UsageType.class);
 		usage.findByUserId(userId).forEach(row -> rows.put(row.getUsageType(), row));
 		for (String key : identityKeys) {
-			for (UsageType type : UsageType.values()) {
+			for (UsageType type : UsageType.meteredTypes()) {
 				UserUsage row = rows.get(type);
-				if (row == null || row.getUsedCount() <= 0 || (type.weekly() && row.getWindowStart() == null)) {
+				if (row == null || row.getUsedCount() <= 0) {
 					ledger.deleteByKeyAndType(key, type.name());
-				}
-				else if (type.weekly()) {
-					ledger.overwriteInWindow(UUID.randomUUID(), key, type.name(), row.getUsedCount(), row.getWindowStart());
 				}
 				else {
 					ledger.overwrite(UUID.randomUUID(), key, type.name(), row.getUsedCount());
@@ -115,22 +109,18 @@ public class UsageLedgerService {
 	}
 
 	/**
-	 * The largest remembered count per usage type over all the keys. Types never recorded are absent. A weekly type only
-	 * counts entries of the current window: an entry of an earlier week (or without a window) restores nothing.
+	 * The largest remembered count per metered usage type over all the keys. Types never recorded are absent, and so are
+	 * retired ones ({@code AI_QUERY}), whose old rows restore nothing.
 	 */
 	@Transactional(readOnly = true)
 	public Map<UsageType, Integer> restoreFor(Collection<String> identityKeys) {
-		return restoreFor(identityKeys, windows.currentStart());
-	}
-
-	private Map<UsageType, Integer> restoreFor(Collection<String> identityKeys, Instant currentWindow) {
 		Map<UsageType, Integer> result = new EnumMap<>(UsageType.class);
 		if (identityKeys.isEmpty()) {
 			return result;
 		}
 		for (UsageLedgerEntry entry : ledger.findByIdentityKeyIn(identityKeys)) {
 			UsageType type = typeOf(entry.getUsageType());
-			if (type == null || (type.weekly() && (entry.getWindowStart() == null || entry.getWindowStart().isBefore(currentWindow)))) {
+			if (type == null || !type.metered()) {
 				continue;
 			}
 			result.merge(type, entry.getUsedCount(), Math::max);
@@ -145,15 +135,9 @@ public class UsageLedgerService {
 	 */
 	@Transactional(propagation = Propagation.MANDATORY)
 	public void restoreInto(UUID userId, Collection<String> identityKeys) {
-		Instant currentWindow = windows.currentStart();
-		restoreFor(identityKeys, currentWindow).forEach((type, count) -> {
+		restoreFor(identityKeys).forEach((type, count) -> {
 			if (count > 0) {
-				if (type.weekly()) {
-					usage.raiseToInWindow(UUID.randomUUID(), userId, type.name(), count, currentWindow);
-				}
-				else {
-					usage.raiseTo(UUID.randomUUID(), userId, type.name(), count);
-				}
+				usage.raiseTo(UUID.randomUUID(), userId, type.name(), count);
 			}
 		});
 	}

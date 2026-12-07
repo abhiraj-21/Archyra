@@ -180,7 +180,7 @@ export default function UpgradePage() {
     <div className="mx-auto grid w-full max-w-[56rem] gap-lg px-md py-lg sm:px-lg lg:py-xl">
       <header className="grid gap-2xs">
         <h1 className="text-2xl">Archyra Premium</h1>
-        <p className="max-w-[60ch] text-muted">Unlimited analyses and Ask AI questions, and the graph features as they arrive.</p>
+        <p className="max-w-[60ch] text-muted">Unlimited analyses, and the graph features as they arrive.</p>
       </header>
 
       {plans.isPending ? (

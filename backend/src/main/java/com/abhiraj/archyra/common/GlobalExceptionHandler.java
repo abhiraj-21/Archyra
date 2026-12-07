@@ -87,13 +87,10 @@ public class GlobalExceptionHandler {
 		return ResponseEntity.status(HttpStatus.FORBIDDEN).body(new ErrorResponse("PREMIUM_FEATURE", ex.getMessage()));
 	}
 
-	/**
-	 * 403 like PREMIUM_FEATURE: an allowance is not a "retry in a moment" situation, which is what 429 would mean. A
-	 * weekly allowance adds {@code resetsAt}.
-	 */
+	/** 403 like PREMIUM_FEATURE: an allowance is not a "retry in a moment" situation, which is what 429 would mean. */
 	@ExceptionHandler(UsageLimitExceededException.class)
 	public ResponseEntity<ErrorResponse> handleUsageLimitExceeded(UsageLimitExceededException ex) {
-		return ResponseEntity.status(HttpStatus.FORBIDDEN).body(new ErrorResponse("USAGE_LIMIT_EXCEEDED", ex.getMessage(), ex.resetsAt()));
+		return ResponseEntity.status(HttpStatus.FORBIDDEN).body(new ErrorResponse("USAGE_LIMIT_EXCEEDED", ex.getMessage()));
 	}
 
 	@ExceptionHandler(AnalysisInProgressException.class)
@@ -130,7 +127,11 @@ public class GlobalExceptionHandler {
 
 	@ExceptionHandler(AiRuleException.class)
 	public ResponseEntity<ErrorResponse> handleAiRule(AiRuleException ex) {
-		return ResponseEntity.status(ex.status()).body(new ErrorResponse(ex.code(), ex.getMessage()));
+		var response = ResponseEntity.status(ex.status());
+		if (ex.retryAfterSeconds() != null) {
+			response.header("Retry-After", String.valueOf(ex.retryAfterSeconds()));
+		}
+		return response.body(new ErrorResponse(ex.code(), ex.getMessage()));
 	}
 
 	@ExceptionHandler(PasswordRuleException.class)

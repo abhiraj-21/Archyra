@@ -35,7 +35,14 @@ export const SERVER_ERROR_CODES = [
   'DELETE_METHOD_MISMATCH',
   'AI_NOT_READY',
   'AI_REANALYZE_REQUIRED',
-  'AI_UNAVAILABLE',
+  'AI_KEY_REQUIRED',
+  'AI_KEY_REJECTED',
+  'INVALID_API_KEY',
+  'INVALID_MODEL',
+  'PROVIDER_UNREACHABLE',
+  'PROVIDER_RATE_LIMITED',
+  'PROVIDER_QUOTA_EXHAUSTED',
+  'PROVIDER_UNAVAILABLE',
   'QUESTION_NOT_ANSWERABLE',
   'CONVERSATION_NOT_FOUND',
   'CONVERSATION_FULL',
@@ -59,18 +66,15 @@ export type ErrorCode = ServerErrorCode | ClientErrorCode | (string & {});
 export class ApiError extends Error {
   readonly status: number;
   readonly code: ErrorCode;
-  /** Seconds, from the Retry-After header (RATE_LIMITED). */
+  /** Seconds, from the Retry-After header (RATE_LIMITED, and PROVIDER_RATE_LIMITED when the provider sent one). */
   readonly retryAfter: number | undefined;
-  /** ISO-8601 instant, from the body of a weekly USAGE_LIMIT_EXCEEDED (Ask AI): when the allowance starts again. */
-  readonly resetsAt: string | undefined;
 
-  constructor(status: number, code: ErrorCode, message: string, retryAfter?: number, resetsAt?: string) {
+  constructor(status: number, code: ErrorCode, message: string, retryAfter?: number) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.code = code;
     this.retryAfter = retryAfter;
-    this.resetsAt = resetsAt;
   }
 }
 
@@ -96,19 +100,17 @@ export async function errorFromResponse(response: Response): Promise<ApiError> {
   const retryAfter = parseRetryAfter(response.headers.get('Retry-After'));
   let code: ErrorCode = `HTTP_${response.status}`;
   let message = response.statusText || 'The request failed.';
-  let resetsAt: string | undefined;
   try {
     const body: unknown = await response.json();
     if (body && typeof body === 'object') {
       const record = body as Record<string, unknown>;
       if (typeof record.code === 'string' && record.code) code = record.code;
       if (typeof record.message === 'string' && record.message) message = record.message;
-      if (typeof record.resetsAt === 'string' && !Number.isNaN(Date.parse(record.resetsAt))) resetsAt = record.resetsAt;
     }
   } catch {
     // Not JSON (a proxy error page, an empty body): keep the HTTP_<status> code.
   }
-  return new ApiError(response.status, code, message, retryAfter, resetsAt);
+  return new ApiError(response.status, code, message, retryAfter);
 }
 
 export function networkError(): ApiError {

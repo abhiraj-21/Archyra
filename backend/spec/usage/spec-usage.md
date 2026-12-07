@@ -1,5 +1,7 @@
 # Spec: Persistent Usage Tracking & Free-Tier Limits (Archyra V0.5)
 
+> **Amendment (2026-12-07): Ask AI is not a usage type any more.** Ask AI now runs on each user's own LLM API key ("bring your own key"): the server holds and spends no LLM key, keys are stored AES-256-GCM encrypted per user (`ai_user_keys`), a question goes only to the user's chosen provider with no failover, and Ask AI has no allowance on any plan (only the 10-a-minute rate limit stays). Design record: `Architecture.md` → "Decision: Ask AI with the user's own key". `UsageType.AI_QUERY` is retired (never charged, limited, listed, recorded or restored); only `REPOSITORY_ANALYSIS` is counted.
+
 > **For Claude Code:** Implement this feature in the existing Archyra backend. Read this whole file first. Then read `Architecture.md`, the root `CLAUDE.md` and `backend/CLAUDE.md`, and **inspect before writing code**: the `analysis/`, `user/`, `security/` (especially `EntitlementService` and `EveryEndpointIsProtectedTest`) and `common/` packages, `application.properties` and `pom.xml`.
 >
 > Class and method names below are *suggestions*. Where the project's conventions (naming, DTO style, exception handling, test layout) differ, **follow the project**. Where this spec and the code disagree on *behavior*, follow this spec, and mention the conflict in your final summary.

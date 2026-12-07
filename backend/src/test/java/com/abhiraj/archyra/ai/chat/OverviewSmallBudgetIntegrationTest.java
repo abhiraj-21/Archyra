@@ -9,6 +9,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.context.TestPropertySource;
 
+import com.abhiraj.archyra.user.User;
+
 import com.abhiraj.archyra.ai.ChatIntegrationSupport;
 
 /**
@@ -16,12 +18,14 @@ import com.abhiraj.archyra.ai.ChatIntegrationSupport;
  * drops (or truncates) the README first, then the modules, and never the identity line (and never the preamble, which comes off the
  * budget first).
  */
-@TestPropertySource(properties = { "archyra.ai.providers.gemini.api-key=", "archyra.ai.providers.groq.max-context-tokens=330" })
+@TestPropertySource(properties = "archyra.ai.providers.groq.max-context-tokens=330")
 class OverviewSmallBudgetIntegrationTest extends ChatIntegrationSupport {
 
 	@Test
 	void aSmallProvidersOverviewKeepsTheIdentityLineAndFitsItsBudget() throws Exception {
-		Ready docs = ready(newUser(), SHOP_DOCS);
+		User user = newUser();
+		saveKey(user, "groq"); // this user brings a Groq key: its small budget shapes the prompt
+		Ready docs = ready(user, SHOP_DOCS);
 
 		ask(docs.user(), docs.analysisId(), "What is this project about?", null);
 
@@ -39,7 +43,9 @@ class OverviewSmallBudgetIntegrationTest extends ChatIntegrationSupport {
 
 	@Test
 	void aSpecificQuestionStillGetsThePreambleOnTheSmallBudget() throws Exception {
-		Ready docs = ready(newUser(), SHOP_DOCS);
+		User user = newUser();
+		saveKey(user, "groq"); // this user brings a Groq key: its small budget shapes the prompt
+		Ready docs = ready(user, SHOP_DOCS);
 
 		ask(docs.user(), docs.analysisId(), PLACE_QUESTION, null);
 

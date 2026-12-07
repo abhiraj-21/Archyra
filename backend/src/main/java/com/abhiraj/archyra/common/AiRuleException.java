@@ -10,11 +10,17 @@ public class AiRuleException extends RuntimeException {
 
 	private final String code;
 	private final HttpStatus status;
+	private final Long retryAfterSeconds;
 
 	private AiRuleException(String code, HttpStatus status, String message) {
+		this(code, status, message, null);
+	}
+
+	private AiRuleException(String code, HttpStatus status, String message, Long retryAfterSeconds) {
 		super(message);
 		this.code = code;
 		this.status = status;
+		this.retryAfterSeconds = retryAfterSeconds;
 	}
 
 	/** 409: the index of the analysis is not READY (the client reads {@code GET ai-index} for the state). */
@@ -52,10 +58,52 @@ public class AiRuleException extends RuntimeException {
 				"This repository has too many conversations. Delete one to start another.");
 	}
 
-	/** 503: no provider could answer. The question was not counted. */
-	public static AiRuleException unavailable() {
-		return new AiRuleException("AI_UNAVAILABLE", HttpStatus.SERVICE_UNAVAILABLE,
-				"Ask AI is not available right now. Your question was not counted; please try again later.");
+	// ---- bring your own key -----------------------------------------------------------------
+
+	/** 409: the user has no API key saved, so chat is locked. Nothing was sent anywhere. */
+	public static AiRuleException keyRequired() {
+		return new AiRuleException("AI_KEY_REQUIRED", HttpStatus.CONFLICT,
+				"Ask AI needs your own AI provider API key. Add one on the Ask AI tab or in Settings.");
+	}
+
+	/** 409: the saved key was refused by its provider (401/403) and is marked INVALID. */
+	public static AiRuleException keyRejected() {
+		return new AiRuleException("AI_KEY_REJECTED", HttpStatus.CONFLICT, "Your API key was rejected. Update it in Settings.");
+	}
+
+	/** 400: the provider refused the pasted key; nothing was saved. */
+	public static AiRuleException invalidApiKey() {
+		return new AiRuleException("INVALID_API_KEY", HttpStatus.BAD_REQUEST, "The provider rejected this API key. Nothing was saved.");
+	}
+
+	/** 400: the key works but the provider refused the model that was typed; nothing was saved. */
+	public static AiRuleException invalidModel() {
+		return new AiRuleException("INVALID_MODEL", HttpStatus.BAD_REQUEST,
+				"The provider did not accept that model. Nothing was saved; check the model id or leave it empty.");
+	}
+
+	/** 502: the key could not be checked (network, timeout, 5xx); nothing was changed. */
+	public static AiRuleException providerUnreachable() {
+		return new AiRuleException("PROVIDER_UNREACHABLE", HttpStatus.BAD_GATEWAY,
+				"Could not reach the provider to check the key. Nothing was changed; try again in a moment.");
+	}
+
+	/** 429: the user's provider rate-limited the question; {@code Retry-After} is the provider's when it sent one. */
+	public static AiRuleException providerRateLimited(Long retryAfterSeconds) {
+		return new AiRuleException("PROVIDER_RATE_LIMITED", HttpStatus.TOO_MANY_REQUESTS,
+				"Your AI provider is rate limiting your key. Wait a moment and ask again.", retryAfterSeconds);
+	}
+
+	/** 402: the account behind the user's key has no credit or quota left. */
+	public static AiRuleException providerQuotaExhausted() {
+		return new AiRuleException("PROVIDER_QUOTA_EXHAUSTED", HttpStatus.PAYMENT_REQUIRED,
+				"Your AI provider account has no credit or quota left. Add credit with your provider or use another key.");
+	}
+
+	/** 502: the user's provider could not answer (5xx, timeout, an empty answer, a model it does not know). */
+	public static AiRuleException providerUnavailable() {
+		return new AiRuleException("PROVIDER_UNAVAILABLE", HttpStatus.BAD_GATEWAY,
+				"Your AI provider could not answer right now. Try again in a moment; if you set a custom model, check it in Settings.");
 	}
 
 	/**
@@ -74,5 +122,10 @@ public class AiRuleException extends RuntimeException {
 
 	public HttpStatus status() {
 		return status;
+	}
+
+	/** Seconds for a {@code Retry-After} header, or null for none. */
+	public Long retryAfterSeconds() {
+		return retryAfterSeconds;
 	}
 }

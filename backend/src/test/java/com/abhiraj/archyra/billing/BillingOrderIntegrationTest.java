@@ -41,6 +41,7 @@ class BillingOrderIntegrationTest extends BillingIntegrationSupport {
 		assertThat((List<String>) json(plans, "$.prices[*].display")).containsExactly("700 INR", "7000 INR");
 		assertThat((Integer) json(plans, "$.free.repositoryAnalyses")).isEqualTo(100000); // application-test.properties
 		assertThat((Integer) json(plans, "$.aiQuestionsPerMinute")).isPositive();
+		assertThat(plans.getResponse().getContentAsString()).doesNotContain("aiQuestionsPerWeek"); // Ask AI has no allowance on any plan
 		assertThat((Integer) json(plans, "$.keepRepositories")).isEqualTo(5);
 		assertThat((Integer) json(plans, "$.graceDays")).isEqualTo(3);
 		assertThat(plans.getResponse().getContentAsString()).doesNotContain(FakeRazorpay.KEY_SECRET, FakeRazorpay.WEBHOOK_SECRET, FakeRazorpay.PLAN_MONTHLY);

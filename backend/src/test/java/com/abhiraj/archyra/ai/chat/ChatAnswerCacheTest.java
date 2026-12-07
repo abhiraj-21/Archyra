@@ -52,7 +52,7 @@ class ChatAnswerCacheTest {
 
 	@Test
 	void entriesAreStoredAndExpire() throws Exception {
-		AiProperties properties = new AiProperties(null, null, null, null, null, null, null,
+		AiProperties properties = new AiProperties(null, null, null, null, null, null,
 				new AiProperties.Cache(Duration.ofMillis(150), 10), null);
 		ChatAnswerCache cache = new ChatAnswerCache(properties);
 		cache.put("k", new ChatAnswerCache.Entry("answer", List.of(), "gemini"));

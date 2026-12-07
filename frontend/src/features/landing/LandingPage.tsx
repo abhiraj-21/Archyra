@@ -255,7 +255,7 @@ export default function LandingPage() {
 
       <footer className="lp-footer">
         <div className="container lp-footer__grid">
-          <p>Archyra reads public GitHub repositories with Tree-sitter and draws their structure. No AI is involved yet.</p>
+          <p>Archyra reads public GitHub repositories with Tree-sitter and draws their structure. Ask AI is optional and uses your own provider key.</p>
           <nav aria-label="Footer">
             <ul>
               <li><a className="link-plain text-ink-2" href="#how">How it works</a></li>

@@ -4,45 +4,35 @@ import java.net.URI;
 import java.util.Map;
 
 /**
- * One provider, resolved and checked. {@code active()} is what puts it in the chain. The key is redacted in
- * {@code toString}, and nothing here is ever logged except the id, the display name, the model and the limits.
+ * One provider a user may choose, resolved and checked. Holds no key: the key is the user's and arrives per request as an
+ * {@link ApiKey}. Nothing here is secret.
  */
-public record ProviderSettings(String id, String displayName, Protocol protocol, Auth auth, boolean enabled, boolean optIn,
-		String baseUrl, String apiKey, String model, int maxContextTokens, int requestsPerMinute, int maxConcurrent,
-		int maxRequestsPerDay, int maxRequestsPerMonth, boolean logsPrompts, String reasoningEffort, Map<String, Object> extraBody) {
+public record ProviderSettings(String id, String displayName, Protocol protocol, String baseUrl, String defaultModel,
+		int maxContextTokens, int maxOutputTokens, String maxTokensField, boolean sendTemperature, String reasoningEffort,
+		Map<String, Object> extraBody, Validation validation, String validationPath, String apiVersion, String keyUrl,
+		String freeTierNote) {
 
 	public enum Protocol {
-		OPENAI, GEMINI
+		OPENAI, GEMINI, ANTHROPIC
 	}
 
-	public enum Auth {
-		/** A key is required and sent as a bearer token. */
-		BEARER,
-		/** A bearer token is sent when a key is set, nothing otherwise. */
-		OPTIONAL,
-		/** No {@code Authorization} header, ever. */
-		NONE
+	public enum Validation {
+		/** A GET of the model list (or another authenticated read): free, and a wrong key is a 401/403. */
+		MODELS,
+		/** A one-line completion: for providers whose model list answers without a key. Costs the user a few tokens. */
+		COMPLETION
 	}
 
 	public ProviderSettings {
 		extraBody = Map.copyOf(extraBody);
 	}
 
-	public boolean hasKey() {
-		return apiKey != null && !apiKey.isBlank();
+	/** The base URL without a trailing slash. */
+	public String base() {
+		return baseUrl.strip().replaceAll("/+$", "");
 	}
 
-	/** Has what it needs to be called: a usable base URL, a model, and a key where the auth mode needs one. */
-	public boolean configured() {
-		return usableUrl(baseUrl) && model != null && !model.isBlank() && (auth != Auth.BEARER || hasKey());
-	}
-
-	/** In the chain: enabled and configured. */
-	public boolean active() {
-		return enabled && configured();
-	}
-
-	/** An http(s) URL with a host and no empty path segment (an unset account id leaves {@code accounts//ai}). */
+	/** An http(s) URL with a host and no empty path segment. */
 	static boolean usableUrl(String url) {
 		if (url == null || url.isBlank()) {
 			return false;
@@ -55,10 +45,5 @@ public record ProviderSettings(String id, String displayName, Protocol protocol,
 		catch (IllegalArgumentException ex) {
 			return false;
 		}
-	}
-
-	@Override
-	public String toString() {
-		return "ProviderSettings[id=" + id + ", model=" + model + ", baseUrl=" + baseUrl + ", apiKey=" + (hasKey() ? "***" : "unset") + "]";
 	}
 }

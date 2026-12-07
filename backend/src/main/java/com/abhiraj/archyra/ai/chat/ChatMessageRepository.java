@@ -1,6 +1,5 @@
 package com.abhiraj.archyra.ai.chat;
 
-import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
 import java.util.UUID;
@@ -41,24 +40,6 @@ interface ChatMessageRepository extends JpaRepository<ChatMessage, UUID> {
 
 	@Query("select m from ChatMessage m where m.role = com.abhiraj.archyra.ai.chat.MessageRole.USER and m.status = com.abhiraj.archyra.ai.chat.MessageStatus.PENDING")
 	List<ChatMessage> findPending();
-
-	@Query("select m from ChatMessage m where m.conversationId in :ids and m.status = com.abhiraj.archyra.ai.chat.MessageStatus.PENDING")
-	List<ChatMessage> findPendingIn(@Param("ids") Collection<UUID> conversationIds);
-
-	/**
-	 * The guard that makes a refund happen once, and only for a question that was never answered: flips
-	 * {@code quota_refunded} only for a charged, not yet refunded message that is still PENDING. 0 rows means already
-	 * refunded, never charged, answered, or gone.
-	 */
-	@Transactional
-	@Modifying(flushAutomatically = true, clearAutomatically = true)
-	@Query("update ChatMessage m set m.quotaRefunded = true where m.id = :id and m.quotaCharged = true and m.quotaRefunded = false "
-			+ "and m.status = com.abhiraj.archyra.ai.chat.MessageStatus.PENDING")
-	int markQuotaRefunded(@Param("id") UUID id);
-
-	/** The window a message's unit was charged in (null: none, or the message is gone). Read before {@link #markQuotaRefunded}. */
-	@Query("select m.quotaWindowStart from ChatMessage m where m.id = :id")
-	Instant quotaWindowOf(@Param("id") UUID id);
 
 	/** PENDING to ANSWERED; 0 rows if the message is gone or was already settled. */
 	@Transactional

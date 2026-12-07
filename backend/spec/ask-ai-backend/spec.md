@@ -1,5 +1,7 @@
 # Spec: Ask AI (V1), backend: repository-aware chat on the free tier
 
+> **Amendment (2026-12-07): bring your own key.** Ask AI now runs on each user's own LLM API key ("bring your own key"): the server holds and spends no LLM key, keys are stored AES-256-GCM encrypted per user (`ai_user_keys`), a question goes only to the user's chosen provider with no failover, and Ask AI has no allowance on any plan (only the 10-a-minute rate limit stays). Design record: `Architecture.md` → "Decision: Ask AI with the user's own key". The quota sections of this spec (reserve, charge, refund exactly once, the free-tier question limit, `AI_UNAVAILABLE`) no longer apply: the question is still stored PENDING before the provider call and removed on failure, but nothing is charged. New: `409 AI_KEY_REQUIRED` before anything is sent, the provider failure codes, and `/api/v1/ai` (providers, key).
+
 Location: `spec/ask-ai-backend/spec.md` (repository root). The frontend is `spec/ask-ai-frontend/spec.md` and must be built **after** this one is done and green, against the real API.
 
 Read first, in this order: `CLAUDE.md`, `Architecture.md` (Technologies, Notes, Ask AI, Usage, API tree), `backend/CLAUDE.md`, `backend/specs/usage/spec-usage.md`, and the specs under `spec/`. Do not regress anything they deliver. Where this spec disagrees with the code, follow its intent and report the difference. Decisions below are binding ("don't re-ask").

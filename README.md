@@ -12,14 +12,14 @@
 
 Paste the URL of a public GitHub repository. Archyra clones it, parses it with Tree-sitter, builds a code graph in Neo4j
 (modules, files, classes, methods and how they import, call, extend and depend on each other) and shows it as an
-explorable architecture diagram. You can then ask questions about the repository and get answers that cite the
-code they came from.
+explorable architecture diagram. You can then ask questions about the repository, with your own AI provider key, and
+get answers that cite the code they came from.
 
 The graph comes first and works without any AI. Ask AI sits on top of it: the graph says what exists and how it is connected, and the
 model explains what that means. There is no hosted instance yet; you run it yourself (see [Quick start](#quick-start)).
 
 <p align="center">
-  <img src="frontend/src/assets/workspace-preview.png" alt="The Archyra workspace for spring-petclinic: repository header, tabs, the module dependency graph and the inspector for OwnerController" width="900">
+  <img src="frontend/src/assets/workspace-preview.png" alt="The Archyra workspace for spring-petclinic: repository header, tabs, the class and interface graph and the inspector open on OwnerController" width="900">
 </p>
 
 <p align="center">
@@ -43,9 +43,9 @@ Built and working today:
 - **Architecture graph.** Opens on modules joined by *Depends on* (on classes for a single-package repository), with foundations on top. Switch on classes, interfaces, methods, files and the other relationship types; scope control (working code, tests or all); a name filter that also shows dependents and dependencies; draggable nodes; minimap; full screen; the selection and filters live in the URL, so views are deep-linkable.
 - **Files and Relationships browsers.** Files with a detail drawer; classes and interfaces with what they extend, implement, depend on and are depended on by.
 - **Detected languages and technologies** on the Overview (best effort, from manifests, files and imports).
-- **Ask AI.** Questions about a repository answered from its code, with numbered source citations that the server checks against the graph. Conversations are saved. Answers come from a configurable chain of free LLM providers (Gemini first); embeddings run locally, with no key. Free users get 15 questions per week by default, resetting every Monday.
+- **Ask AI.** Questions about a repository answered from its code, with numbered source citations that the server checks against the graph. Conversations are saved. **Bring your own key:** each user pastes an API key for the LLM provider they choose (Anthropic/Claude, OpenAI, Gemini, Groq, OpenRouter, Z AI, Cohere, NVIDIA NIM, LLM7, Kilo or Gonka); it is checked with the provider, stored encrypted (AES-256-GCM) and used only for that user's questions, which use their own provider quota. The server holds no LLM key and counts no questions. Embeddings run locally, with no key.
 - **Accounts.** Email and password, Google and GitHub sign-in, email verification and password reset, linking and unlinking Google/GitHub in Settings, and account deletion. An admin area lists users and shows statistics.
-- **Free and Premium plans.** Free users have a lifetime allowance of analyses and the weekly Ask AI allowance. Premium (through Razorpay, one-time or auto-renew) removes those caps. Payments work only when you configure Razorpay keys; without them the app starts and billing is off.
+- **Free and Premium plans.** Free users have a lifetime allowance of analyses. Ask AI works the same on both plans (your own key). Premium (through Razorpay, one-time or auto-renew) removes the analysis cap. Payments work only when you configure Razorpay keys; without them the app starts and billing is off.
 - **Light and dark themes** (Light, Dark or System).
 
 ### Roadmap (not built yet)
@@ -79,7 +79,7 @@ flowchart LR
     Q["Question"] --> R["Hybrid retrieval"]
     Neo["Neo4j: names and graph neighbours"] --> R
     Vec["pgvector: nearest code chunks"] --> R
-    R --> P["Provider chain, first usable provider answers"]
+    R --> P["The user's own provider, with the user's key"]
     P --> G["Grounding: citations checked in Neo4j"]
     G --> A["Answer with sources"]
     Idx["Analysis completes: chunks, local embeddings"] --> Vec
@@ -94,7 +94,7 @@ flowchart LR
 | Graph UI | React Flow (`@xyflow/react` 12), dagre layout in a Web Worker |
 | Data stores | Neo4j (the code graph, via Cypher), PostgreSQL 17 with pgvector (accounts, metadata, embeddings) |
 | Parsing | Tree-sitter through `io.github.tree-sitter:jtreesitter` 0.27.0 (Java FFM API) |
-| AI | Spring AI 2.0.2 (local ONNX `all-MiniLM-L6-v2` embeddings, Gemini adapter), OpenAI-compatible providers over `RestClient` |
+| AI | Spring AI 2.0.2 (local ONNX `all-MiniLM-L6-v2` embeddings, Gemini adapter); OpenAI-compatible providers and Anthropic over `RestClient`, with each user's own key (AES-256-GCM at rest) |
 | Payments | Razorpay, through a plain `RestClient` |
 | Testing | JUnit 5, Mockito, Testcontainers, WireMock, GreenMail; Vitest, Testing Library, Playwright |
 
@@ -106,7 +106,7 @@ You need:
 - Node.js 22 or newer (`frontend/package.json` declares it in `engines`)
 - PostgreSQL 17 **with pgvector** and Neo4j 5, for example through Docker
 - A Google and a GitHub OAuth app: the backend does not start without their client ids and secrets
-- Optional: an API key for at least one LLM provider, for Ask AI
+- Nothing for the LLM: each user brings their own API key in the app. The server needs only `AI_KEY_ENCRYPTION_SECRET` (`openssl rand -base64 32`) to store those keys encrypted
 
 There is no `docker-compose` file in the repository; the commands below start the two databases by hand.
 
@@ -132,13 +132,14 @@ Open **http://localhost:5173** (not `127.0.0.1`: the OAuth redirect URIs are reg
 - For local development over plain HTTP set `COOKIE_SECURE=false` in `.env`.
 - The embedding model is downloaded on first start if you skipped `fetch-embedding-model.sh` (it needs access to huggingface.co).
 - Email verification and password reset send mail. Point `SMTP_*` at a local sink such as MailHog, or sign in with Google or GitHub.
-- Ask AI answers `503 AI_UNAVAILABLE` until at least one provider key is set; indexing and the graph need none.
+- Ask AI is locked for a user until they paste their own provider key on the Ask AI tab or in Settings → AI provider key; indexing and the graph need none.
+- **Home server at no cost:** the only AI setting is `AI_KEY_ENCRYPTION_SECRET`; no LLM key lives on the server, embeddings run in the JVM, and every question is paid for by the asking user's own provider account (many providers have a free tier).
 
 <details>
 <summary>Provider set-up, mail sink and troubleshooting</summary>
 
 Everything is explained in [`backend/README.md`](backend/README.md): OAuth redirect URIs and `redirect_uri_mismatch`, a MailHog
-command, the list of LLM providers (keys, models, limits and data-use notes), the Razorpay dashboard set-up, and deployment notes.
+command, the LLM providers users can bring a key for (default models, key pages and data-use notes), key encryption and rotation, the Razorpay dashboard set-up, and deployment notes.
 A plain `postgres` image stops startup with a message, because Ask AI needs the pgvector extension.
 
 </details>
@@ -156,7 +157,7 @@ and `frontend/.env.example` are). Variable names only:
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | OAuth login (required to start) |
 | `ANALYSIS_LIMIT` | Lifetime analyses for Free users (required) |
 | `USAGE_LEDGER_SECRET` | Key for the usage ledger that survives account deletion (required) |
-| `AI_LIMIT`, `USAGE_RESET_ZONE` | Weekly Ask AI allowance and the time zone of its Monday reset |
+| `AI_KEY_ENCRYPTION_SECRET` | Encrypts the users' own LLM API keys (required; base64 of 32 random bytes). No LLM key is configured on the server |
 
 <details>
 <summary>All other variables</summary>
@@ -164,12 +165,9 @@ and `frontend/.env.example` are). Variable names only:
 | Variable | Purpose |
 | --- | --- |
 | `JWT_ISSUER`, `COOKIE_SECURE`, `FRONTEND_BASE_URL`, `CORS_ALLOWED_ORIGINS` | Token issuer, cookie flag, and the SPA origin for links and CORS |
-| `AI_PROVIDER_ORDER` | Order in which Ask AI providers are tried |
-| `GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `ZAI_API_KEY`, `COHERE_API_KEY`, `LLM7_API_KEY` | Keys of the standard providers |
-| `GEMINI_MODEL`, `GROQ_MODEL`, `OPENROUTER_MODEL` | Model overrides |
-| `OVH_ENABLED` | OVHcloud works without a key and is on by default |
-| `NVIDIA_NIM_ENABLED`, `NVIDIA_NIM_API_KEY`, `KILO_ENABLED`, `GONKA_ENABLED`, `GONKA_API_KEY` | Opt-in providers, off unless enabled |
-| `EMBEDDING_CACHE_DIR` | Where the local embedding model is cached |
+| `AI_KEY_ENCRYPTION_KEY_VERSION` | Version of the current encryption secret (default 1), raised when the secret is rotated |
+| `EMBEDDING_CACHE_DIR`, `EMBEDDING_MODEL_URI`, `EMBEDDING_TOKENIZER_URI` | Where the local embedding model is cached and downloaded from |
+| `NATIVE_LIB_DIR` | Where the Tree-sitter libraries are (default `native`) |
 | `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`, `RAZORPAY_PLAN_MONTHLY`, `RAZORPAY_PLAN_YEARLY`, `BILLING_ZONE` | Payments; without the key pair billing is off |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_AUTH`, `SMTP_STARTTLS`, `MAIL_FROM` | Outgoing mail |
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | Creates the first administrator if none exists |
@@ -187,6 +185,7 @@ backend/          Spring Boot API and analysis engine (package-by-feature under 
 frontend/         React app, talking to the real /api/v1 backend through the Vite proxy
   src/assets/     screenshots captured from the running app (used above)
 spec/             feature specs and decisions (some specs live in backend/spec and frontend/spec)
+brag-output/      launch video, poster and share copy
 Architecture.md   design source of truth: roadmap, API contracts, data model, decisions
 CLAUDE.md         working guide for the codebase (also backend/CLAUDE.md and frontend/CLAUDE.md)
 ```
@@ -208,7 +207,8 @@ cd frontend && npm run e2e            # Playwright against the running stack; sk
 ```
 
 The first backend run downloads the embedding model (about 90 MB). The Playwright tests need a running backend and frontend and a
-dedicated test account; see [`frontend/CLAUDE.md`](frontend/CLAUDE.md).
+dedicated test account. Run the Playwright spec files one at a time (`npm run e2e -- <name>`): the backend limits sign-ins per
+minute, so one long run fails at sign-in. See [`frontend/CLAUDE.md`](frontend/CLAUDE.md).
 
 ## Contributing
 

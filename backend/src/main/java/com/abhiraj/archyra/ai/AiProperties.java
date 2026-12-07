@@ -1,7 +1,6 @@
 package com.abhiraj.archyra.ai;
 
 import java.time.Duration;
-import java.util.List;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.bind.DefaultValue;
@@ -16,14 +15,13 @@ import jakarta.validation.constraints.NotNull;
 
 /**
  * Everything about Ask AI that is configurable ({@code archyra.ai.*}). Model ids, base URLs, limits and budgets live
- * only here, in {@code application.properties}, the README and {@code .env.example}, never as Java literals. API keys
- * come from the environment and may be empty (a missing key must not fail startup: that provider is simply not
- * configured). Neither this record nor its parts ever print a key.
+ * only here, in {@code application.properties}, the README and {@code .env.example}, never as Java literals. The server
+ * holds no provider keys ("bring your own key"): the providers a user may choose are the blocks
+ * {@code archyra.ai.providers.<id>.*}, read by {@code ProviderCatalog} (see {@code ProviderConfig}), and the encryption of
+ * the users' keys is {@code archyra.ai.keys.*} ({@code AiKeyProperties}).
  *
- * @param providers the chain of chat providers: order, attempts, cool-downs. The providers themselves are the blocks
- *                  {@code archyra.ai.providers.<id>.*}, read by {@code ProviderRegistry} (see {@code ProviderConfig})
  * @param timeout   HTTP timeouts of a provider call and the budget of one whole question
- * @param answer    limits of one answer
+ * @param answer    limits of one answer, and the default context budget of a provider that sets none
  * @param history   how much of the conversation goes back to the model
  * @param retrieval hybrid retrieval settings (vector-seeds-expanded: how many of the best vector hits are expanded into graph facts;
  *                  min-similarity: the vector hits worth showing, and so also what makes a question that names no node answerable at
@@ -36,7 +34,6 @@ import jakarta.validation.constraints.NotNull;
 @Validated
 @ConfigurationProperties(prefix = "archyra.ai")
 public record AiProperties(
-		@Valid @DefaultValue Providers providers,
 		@Valid @DefaultValue Timeout timeout,
 		@Valid @DefaultValue Answer answer,
 		@Valid @DefaultValue History history,
@@ -46,35 +43,17 @@ public record AiProperties(
 		@Valid @DefaultValue Cache cache,
 		@Valid @DefaultValue Limits limits) {
 
-	/**
-	 * The chain. {@code order} is the order providers are tried in; a provider without a key (or one that is disabled) is
-	 * simply not in the chain. A provider that is {@code enabled} but not listed (the opt-in ones) is appended.
-	 *
-	 * @param order                  provider ids, in the order they are tried
-	 * @param maxAttempts            the most providers one question calls (a local refusal is not an attempt)
-	 * @param defaultMaxContextTokens context budget of a provider that sets none
-	 * @param cooldownDefault        cool-down after a 429 without {@code Retry-After}; repeated 429s double it
-	 * @param cooldownMax            cap of every 429 cool-down
-	 * @param cooldownMisconfigured  cool-down after a bad key or an unknown model (401, 402, 403, 404)
-	 * @param minAttemptTimeout      the least time one attempt gets, however many providers remain
-	 */
-	public record Providers(
-			@DefaultValue List<String> order,
-			@DefaultValue("4") @Min(1) int maxAttempts,
-			@DefaultValue("4000") @Min(500) int defaultMaxContextTokens,
-			@DefaultValue("30s") @NotNull Duration cooldownDefault,
-			@DefaultValue("1h") @NotNull Duration cooldownMax,
-			@DefaultValue("30m") @NotNull Duration cooldownMisconfigured,
-			@DefaultValue("10s") @NotNull Duration minAttemptTimeout) {
-	}
-
 	public record Timeout(
 			@DefaultValue("5s") @NotNull Duration connect,
 			@DefaultValue("40s") @NotNull Duration read,
 			@DefaultValue("60s") @NotNull Duration total) {
 	}
 
-	public record Answer(@DefaultValue("1024") @Min(1) int maxOutputTokens) {
+	/**
+	 * @param maxOutputTokens         the answer's token cap (a provider block may set its own)
+	 * @param defaultMaxContextTokens the context budget of a provider block that sets none
+	 */
+	public record Answer(@DefaultValue("1024") @Min(1) int maxOutputTokens, @DefaultValue("4000") @Min(500) int defaultMaxContextTokens) {
 	}
 
 	/**

@@ -1,10 +1,9 @@
 package com.abhiraj.archyra.ai;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.awaitility.Awaitility.await;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 
-import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -15,24 +14,20 @@ import org.springframework.data.neo4j.core.Neo4jClient;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.MvcResult;
 
-import com.abhiraj.archyra.ai.llm.ProviderCooldowns;
 import com.abhiraj.archyra.user.User;
 import com.jayway.jsonpath.JsonPath;
 
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Chat tests: {@link AiIntegrationSupport} plus the fake provider servers, with the Gemini and Groq keys set (the other providers have no key, so they are not in the chain unless a test gives them one). A subclass overrides
- * what it needs with its own {@code @TestPropertySource}. Cool-downs are a few seconds here, and every test waits for them
- * to end first, so one test's 429 cannot refuse the next test's question.
+ * Chat tests: {@link AiIntegrationSupport} plus the fake provider servers ({@link FakeProviders}): every configured provider's
+ * base URL points at its fake, so the server holds no key and every question goes out with the asking user's own key. A
+ * ready shop ({@link #readyShop()}) comes with a Gemini key saved for its user through the real {@code PUT /ai/key} (a
+ * different key per user); {@link #readyShopWithoutKey()} has none. A subclass overrides what it needs with its own
+ * {@code @TestPropertySource}.
  */
-@TestPropertySource(properties = {
-		"archyra.ai.providers.gemini.api-key=test-gemini-key", "archyra.ai.providers.groq.api-key=test-groq-key",
-		"archyra.ai.providers.cooldown-default=2s", "archyra.ai.providers.cooldown-max=3s",
-		"archyra.ai.providers.cooldown-misconfigured=3s" })
 public abstract class ChatIntegrationSupport extends AiIntegrationSupport {
 
 	protected static final String PLACE = "method:com.example.shop.service.DefaultOrderService#place(OrderRequest)";
@@ -42,26 +37,37 @@ public abstract class ChatIntegrationSupport extends AiIntegrationSupport {
 
 	@Autowired
 	protected Neo4jClient neo4j;
-	@Autowired
-	protected ProviderCooldowns cooldowns;
 
 	@DynamicPropertySource
 	static void fakeProviders(DynamicPropertyRegistry registry) {
-		registry.add("archyra.ai.providers.gemini.base-url", FakeProviders.GEMINI::baseUrl);
-		registry.add("archyra.ai.providers.groq.base-url", FakeProviders.GROQ::baseUrl);
-		// the other providers have no key in the tests (so they are not in the chain); a test that gives one a key reaches a fake
-		registry.add("archyra.ai.providers.openrouter.base-url", FakeProviders.OPENROUTER::baseUrl);
-		registry.add("archyra.ai.providers.zai.base-url", FakeProviders.ZAI::baseUrl);
-		registry.add("archyra.ai.providers.ovh.base-url", FakeProviders.OVH::baseUrl);
-		registry.add("archyra.ai.providers.cohere.base-url", FakeProviders.COHERE::baseUrl);
-		registry.add("archyra.ai.providers.nvidia-nim.base-url", FakeProviders.NVIDIA::baseUrl);
+		FakeProviders.BY_PROVIDER.forEach((id, server) -> registry.add("archyra.ai.providers." + id + ".base-url", server::baseUrl));
 	}
 
 	@BeforeEach
 	void freshFakeProviders() {
 		FakeProviders.resetAll();
-		await().atMost(Duration.ofSeconds(10)).until(() -> !cooldowns.isCoolingDown("gemini") && !cooldowns.isCoolingDown("groq")
-				&& !cooldowns.isCoolingDown("openrouter") && !cooldowns.isCoolingDown("zai"));
+	}
+
+	/** A key unique to the user (and the provider), so a test can tell whose key reached a provider. */
+	protected static String keyOf(User user, String provider) {
+		return "test-" + provider + "-key-" + user.getId();
+	}
+
+	protected MvcResult putKey(User user, String provider, String apiKey, String model) throws Exception {
+		Map<String, Object> body = new java.util.HashMap<>();
+		body.put("provider", provider);
+		body.put("apiKey", apiKey);
+		if (model != null) {
+			body.put("model", model);
+		}
+		return mockMvc.perform(put("/api/v1/ai/key").header("Authorization", bearer(user)).contentType(MediaType.APPLICATION_JSON)
+				.content(JSON.writeValueAsString(body))).andReturn();
+	}
+
+	/** Saves {@link #keyOf}{@code (user, provider)} for the user; asserts the 200. */
+	protected void saveKey(User user, String provider) throws Exception {
+		MvcResult result = putKey(user, provider, keyOf(user, provider), null);
+		assertThat(result.getResponse().getStatus()).as(result.getResponse().getContentAsString()).isEqualTo(200);
 	}
 
 	/**
@@ -118,19 +124,39 @@ public abstract class ChatIntegrationSupport extends AiIntegrationSupport {
 	protected Ready ready(User user, String url) throws Exception {
 		UUID id = analyzeCompleted(user, url);
 		awaitIndexStatus(user, id, "READY");
+		if (keyStatus(user) == null) {
+			saveKey(user, "gemini");
+		}
 		return new Ready(user, id);
 	}
 
+	/** The stored status of the user's key, or null without one (straight from the table). */
+	protected String keyStatus(User user) {
+		List<String> found = jdbc.queryForList("SELECT status FROM ai_user_keys WHERE user_id = ?", String.class, user.getId());
+		return found.isEmpty() ? null : found.getFirst();
+	}
+
+	/** A READY shop whose user has a Gemini key saved. */
 	protected Ready readyShop(User user) throws Exception {
+		Ready ready = readyShopWithoutKey(user);
+		saveKey(user, "gemini");
+		return ready;
+	}
+
+	protected Ready readyShopWithoutKey() throws Exception {
+		return readyShopWithoutKey(newUser());
+	}
+
+	protected Ready readyShopWithoutKey(User user) throws Exception {
 		UUID id = analyzeCompleted(user, SHOP);
 		awaitIndexStatus(user, id, "READY");
 		return new Ready(user, id);
 	}
 
-	protected int used(User user, String usageType) throws Exception {
+	/** The usage types {@code GET /usage} lists for the user. */
+	protected List<String> usageTypes(User user) throws Exception {
 		MvcResult usage = getAs(user, "/api/v1/usage");
-		List<Integer> used = JsonPath.read(usage.getResponse().getContentAsString(), "$.usage[?(@.usageType=='" + usageType + "')].used");
-		return used.getFirst();
+		return JsonPath.read(usage.getResponse().getContentAsString(), "$.usage[*].usageType");
 	}
 
 	protected int storedMessages(UUID analysisId) {

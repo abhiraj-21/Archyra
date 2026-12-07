@@ -68,7 +68,6 @@ class OverviewChatIntegrationTest extends ChatIntegrationSupport {
 		assertThat(ids).contains("module:com.example.shop.web").anyMatch(id -> id.startsWith("repository:"));
 		List<String> repositoryExcerpts = JsonPath.read(body, "$.sources[?(@.type=='REPOSITORY')].excerpt");
 		assertThat(repositoryExcerpts.getFirst()).contains("Sample Shop is a tiny order service");
-		assertThat(used(shop.user(), "AI_QUERY")).isEqualTo(1);
 	}
 
 	@Test
@@ -112,7 +111,7 @@ class OverviewChatIntegrationTest extends ChatIntegrationSupport {
 	}
 
 	@Test
-	void anOverviewAnswerIsNeverReusedForAnotherQuestionAndTheSameOverviewIsFree() throws Exception {
+	void anOverviewAnswerIsNeverReusedForAnotherQuestionAndTheSameOverviewCallsNoProvider() throws Exception {
 		Ready shop = docsShop();
 		GEMINI.answerWith(OverviewChatIntegrationTest::citingAnswer);
 
@@ -122,7 +121,7 @@ class OverviewChatIntegrationTest extends ChatIntegrationSupport {
 
 		assertThat((boolean) read(again, "$.cached")).isTrue();
 		assertThat(GEMINI.requestCount()).isEqualTo(calls);
-		assertThat(used(shop.user(), "AI_QUERY")).isEqualTo(1);
+		GEMINI.answerWith("A specific answer."); // the overview fake cites overview items only; there is no fallback provider any more
 		String specific = ask(shop.user(), shop.analysisId(), PLACE_QUESTION, null);
 		assertThat((boolean) read(specific, "$.cached")).isFalse();
 	}

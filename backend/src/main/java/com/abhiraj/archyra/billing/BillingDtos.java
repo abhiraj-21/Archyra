@@ -39,8 +39,11 @@ final class BillingDtos {
 	record Price(String period, long amountPaise, String display, boolean autoRenewAvailable) {
 	}
 
-	/** A null limit is unlimited. */
-	record Limits(Integer repositoryAnalyses, Integer aiQuestionsPerWeek) {
+	/**
+	 * A null limit is unlimited. Ask AI has no allowance on any plan (users bring their own provider key), so it is not here;
+	 * only its per-minute rate limit, {@code aiQuestionsPerMinute}, applies to every plan.
+	 */
+	record Limits(Integer repositoryAnalyses) {
 	}
 
 	/**

@@ -1,12 +1,13 @@
 /**
- * When the weekly Ask AI allowance starts again, in words. One pure helper: `resetsAt` is the server's ISO-8601 instant
- * (next Monday 00:00 in its reset zone) and everything here is computed from it in the browser, in the reader's own time zone.
+ * How long until a moment, in words: the one way time is worded (the Premium expiry notices use it). It was written for the
+ * weekly Ask AI reset, which "bring your own key" removed; `resetWait` keeps its name and its tests. Everything is computed in
+ * the browser, in the reader's own time zone.
  *
  * - less than 24 hours away: the local clock time, 24-hour "hh:mm" ("till 05:30");
  * - otherwise whole days, rounded up ("3 days", "1 day"): exactly 24 hours is "1 day", a minute more is "2 days";
  * - already past (or now): treated as now, and `due` says the usage should be fetched again.
  *
- * `timeUntil` is the general form (the Premium expiry notices use it too); `resetWait` is it for the Ask AI reset.
+ * `timeUntil` is the general form; `resetWait` gives the same answers.
  *
  * Nothing here reads the clock or the time zone by itself: both are parameters (the defaults are the browser's), so the tests
  * can pin them.
@@ -70,11 +71,6 @@ export function whenPhrase(iso: string | null | undefined, now: number = Date.no
   if (wait.kind === 'days') return `in ${wait.text}`;
   const day = localDay(Date.parse(iso), timeZone) === localDay(now, timeZone) ? 'today' : 'tomorrow';
   return `${day} at ${clockTime(Date.parse(iso), timeZone)}`;
-}
-
-/** The sentence shown when the free questions are used up. `when` comes from `resetWait`. */
-export function outOfCreditsMessage(when: string | null): string {
-  return `Out of credits. Upgrade to Premium or wait ${when ?? 'for the weekly reset'}.`;
 }
 
 /** Milliseconds until the reset, never negative; null when `resetsAt` is missing or not a date. */

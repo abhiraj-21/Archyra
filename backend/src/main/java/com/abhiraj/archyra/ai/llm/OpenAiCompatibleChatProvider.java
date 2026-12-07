@@ -1,7 +1,6 @@
 package com.abhiraj.archyra.ai.llm;
 
 import java.io.IOException;
-import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -12,23 +11,20 @@ import java.util.Set;
 
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
-import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.web.client.RestClient;
 
-import com.abhiraj.archyra.ai.AiProperties;
 import com.abhiraj.archyra.ai.llm.ProviderException.Kind;
-import com.abhiraj.archyra.ai.llm.ProviderSettings.Auth;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Any provider that speaks the OpenAI chat-completions protocol, driven only by its {@link ProviderSettings}: Groq,
- * OpenRouter, Cloudflare, Z AI, Cohere, OVHcloud, LLM7 and the opt-in ones. Plain {@code RestClient} on purpose: the safety
- * rules need exact control of the headers (a provider with {@code auth=none} gets no {@code Authorization} header at all),
- * of the errors (status and {@code Retry-After} only, a body never reaches a message) and of the answer (only
- * {@code message.content} is read; {@code reasoning_content} and friends are never looked at). One attempt, no retries:
- * the gateway owns the fallback.
+ * Any provider that speaks the OpenAI chat-completions protocol (OpenAI itself, Groq, OpenRouter, Z AI, Cohere, NVIDIA NIM,
+ * LLM7, Kilo, Gonka), driven only by its {@link ProviderSettings} and built for one request with the user's key. Plain
+ * {@code RestClient} on purpose: exact control of the headers (the key goes only into this provider's
+ * {@code Authorization}), of the errors (status, {@code Retry-After} and a quota error code; a body never reaches a
+ * message) and of the answer (only {@code message.content} is read; {@code reasoning_content} and friends never are).
+ * One attempt, no retries.
  */
 final class OpenAiCompatibleChatProvider implements ChatProvider {
 
@@ -38,12 +34,15 @@ final class OpenAiCompatibleChatProvider implements ChatProvider {
 	private static final JsonMapper JSON = JsonMapper.builder().build();
 
 	private final ProviderSettings settings;
-	private final AiProperties properties;
-	private volatile RestClient client;
+	private final ApiKey key;
+	private final String model;
+	private final RestClient client;
 
-	OpenAiCompatibleChatProvider(ProviderSettings settings, AiProperties properties) {
+	OpenAiCompatibleChatProvider(ProviderSettings settings, ApiKey key, String model, RestClient client) {
 		this.settings = settings;
-		this.properties = properties;
+		this.key = key;
+		this.model = model;
+		this.client = client;
 	}
 
 	@Override
@@ -62,24 +61,25 @@ final class OpenAiCompatibleChatProvider implements ChatProvider {
 	}
 
 	@Override
-	public void warmUp() {
-		client();
+	public LlmAnswer chat(LlmRequest request) {
+		return post(body(request, settings.maxOutputTokens()), true);
 	}
 
-	@Override
-	public LlmAnswer chat(LlmRequest request) {
-		String body = body(request);
+	/** A one-line completion that proves the key works (for providers whose model list needs no key). */
+	void ping() {
+		post(body(new LlmRequest("Reply with OK.", List.of(), "OK?"), 16), false);
+	}
+
+	private LlmAnswer post(String body, boolean needText) {
 		try {
-			return client().post().uri(settings.baseUrl().strip().replaceAll("/+$", "") + "/chat/completions")
-					.headers(this::headers).body(body).exchange((req, res) -> {
-						int status = res.getStatusCode().value();
-						if (status < 200 || status >= 300) {
-							Kind kind = ProviderErrors.kindOf(status);
-							Duration retryAfter = kind == Kind.RATE_LIMITED ? ProviderErrors.retryAfter(res.getHeaders().getFirst("Retry-After")) : null;
-							throw new ProviderException(settings.id(), kind, retryAfter, null);
-						}
-						return answer(res.getBody().readNBytes(MAX_RESPONSE_BYTES));
-					});
+			return client.post().uri(settings.base() + "/chat/completions").headers(this::headers).body(body).exchange((req, res) -> {
+				int status = res.getStatusCode().value();
+				if (status < 200 || status >= 300) {
+					throw failure(settings.id(), status, res.getHeaders(), res.getBody());
+				}
+				byte[] bytes = res.getBody().readNBytes(MAX_RESPONSE_BYTES);
+				return needText ? answer(bytes) : new LlmAnswer("", settings.id());
+			});
 		}
 		catch (ProviderException ex) {
 			throw ex;
@@ -89,16 +89,21 @@ final class OpenAiCompatibleChatProvider implements ChatProvider {
 		}
 	}
 
+	/** The exception for a non-2xx response: status, {@code Retry-After} of a 429, and a quota code read from the body. */
+	static ProviderException failure(String provider, int status, HttpHeaders headers, java.io.InputStream body) {
+		String code = status == 429 || status == 402 || status == 400 ? ProviderErrors.errorCode(body) : null;
+		Kind kind = ProviderErrors.kindOf(status, code);
+		Duration retryAfter = kind == Kind.RATE_LIMITED ? ProviderErrors.retryAfter(headers.getFirst(HttpHeaders.RETRY_AFTER)) : null;
+		return new ProviderException(provider, kind, retryAfter, null);
+	}
+
 	private void headers(HttpHeaders headers) {
 		headers.setContentType(MediaType.APPLICATION_JSON);
 		headers.setAccept(List.of(MediaType.APPLICATION_JSON));
-		boolean send = settings.auth() == Auth.BEARER || (settings.auth() == Auth.OPTIONAL && settings.hasKey());
-		if (send) {
-			headers.setBearerAuth(settings.apiKey().strip());
-		}
+		headers.setBearerAuth(key.reveal().strip());
 	}
 
-	private String body(LlmRequest request) {
+	private String body(LlmRequest request, int maxTokens) {
 		List<Map<String, String>> messages = new ArrayList<>();
 		messages.add(Map.of("role", "system", "content", request.system()));
 		for (ChatTurn turn : request.history()) {
@@ -106,17 +111,19 @@ final class OpenAiCompatibleChatProvider implements ChatProvider {
 		}
 		messages.add(Map.of("role", "user", "content", request.userMessage()));
 		Map<String, Object> body = new LinkedHashMap<>();
-		body.put("model", settings.model());
+		body.put("model", model);
 		body.put("messages", messages);
-		body.put("temperature", TEMPERATURE);
-		body.put("max_tokens", properties.answer().maxOutputTokens());
+		if (settings.sendTemperature()) {
+			body.put("temperature", TEMPERATURE);
+		}
+		body.put(settings.maxTokensField(), maxTokens);
 		body.put("stream", false);
 		if (settings.reasoningEffort() != null && !settings.reasoningEffort().isBlank()) {
 			body.put("reasoning_effort", settings.reasoningEffort().strip());
 		}
-		settings.extraBody().forEach((key, value) -> {
-			if (!RESERVED.contains(key)) {
-				body.put(key, value);
+		settings.extraBody().forEach((name, value) -> {
+			if (!RESERVED.contains(name)) {
+				body.put(name, value);
 			}
 		});
 		return JSON.writeValueAsString(body);
@@ -137,7 +144,7 @@ final class OpenAiCompatibleChatProvider implements ChatProvider {
 			JsonNode error = root.path("error");
 			if (!error.isMissingNode()) {
 				int code = error.path("code").asInt(0);
-				throw new ProviderException(settings.id(), code == 0 ? Kind.UNAVAILABLE : ProviderErrors.kindOf(code), null, null);
+				throw new ProviderException(settings.id(), code == 0 ? Kind.UNAVAILABLE : ProviderErrors.kindOf(code, null), null, null);
 			}
 			throw new ProviderException(settings.id(), Kind.EMPTY, null, null);
 		}
@@ -166,26 +173,5 @@ final class OpenAiCompatibleChatProvider implements ChatProvider {
 			return text.toString();
 		}
 		return "";
-	}
-
-	private RestClient client() {
-		RestClient built = client;
-		if (built == null) {
-			synchronized (this) {
-				built = client;
-				if (built == null) {
-					built = build();
-					client = built;
-				}
-			}
-		}
-		return built;
-	}
-
-	private RestClient build() {
-		HttpClient http = HttpClient.newBuilder().connectTimeout(properties.timeout().connect()).version(HttpClient.Version.HTTP_1_1).build();
-		JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(http);
-		factory.setReadTimeout(properties.timeout().read());
-		return RestClient.builder().requestFactory(factory).build();
 	}
 }

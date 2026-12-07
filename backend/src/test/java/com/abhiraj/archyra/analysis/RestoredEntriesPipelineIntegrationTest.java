@@ -45,7 +45,7 @@ import com.jayway.jsonpath.JsonPath;
 @Import({ TestcontainersConfiguration.class, MailTestConfig.class })
 @ActiveProfiles("test")
 @TestPropertySource(properties = {
-		"archyra.usage.free-tier.repository-analysis-limit=5", "archyra.usage.free-tier.ai-query-limit=20" })
+		"archyra.usage.free-tier.repository-analysis-limit=5" })
 class RestoredEntriesPipelineIntegrationTest extends UsageFixtures {
 
 	private static final Path SAMPLE_REPO = Path.of("src/test/resources/fixtures/sample-repo");

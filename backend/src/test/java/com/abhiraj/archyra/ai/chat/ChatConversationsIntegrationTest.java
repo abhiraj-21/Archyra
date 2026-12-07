@@ -56,7 +56,6 @@ class ChatConversationsIntegrationTest extends ChatIntegrationSupport {
 		assertThat((int) json(created, "$.messageCount")).isZero();
 		assertThat(Instant.parse(json(created, "$.createdAt"))).isNotNull();
 		assertThat((String) json(created, "$.updatedAt")).isNotBlank();
-		assertThat(used(shop.user(), "AI_QUERY")).isZero(); // creating one is free
 	}
 
 	@Test
@@ -158,7 +157,6 @@ class ChatConversationsIntegrationTest extends ChatIntegrationSupport {
 		assertThat(jdbc.queryForObject("SELECT count(*) FROM chat_messages WHERE conversation_id = ?::uuid", Integer.class, id)).isZero();
 		assertThat(ids(getAs(shop.user(), conversationsPath(shop.analysisId())))).containsExactly(kept);
 		assertThat(deleteAs(shop.user(), "/api/v1/conversations/" + id).getResponse().getStatus()).isEqualTo(404); // already gone
-		assertThat(used(shop.user(), "AI_QUERY")).isEqualTo(2); // deleting never gives questions back: the question stays counted for its week
 	}
 
 	@Test
@@ -194,13 +192,11 @@ class ChatConversationsIntegrationTest extends ChatIntegrationSupport {
 		UUID other = analyzeCompleted(shop.user(), TESTS_AND_MAIN);
 		awaitIndexStatus(shop.user(), other, "READY");
 		String foreign = read(ask(shop.user(), other, q("A question about the other repository"), null), "$.conversationId");
-		int usedBefore = used(shop.user(), "AI_QUERY");
 
 		MvcResult result = chat(shop.user(), shop.analysisId(), PLACE_QUESTION, foreign);
 
 		assertThat(result.getResponse().getStatus()).isEqualTo(404);
 		assertThat(code(result)).isEqualTo("CONVERSATION_NOT_FOUND");
-		assertThat(used(shop.user(), "AI_QUERY")).isEqualTo(usedBefore);
 	}
 
 	@Test
@@ -216,28 +212,25 @@ class ChatConversationsIntegrationTest extends ChatIntegrationSupport {
 	// ---- limits --------------------------------------------------------------------------------
 
 	@Test
-	void aFullConversationRefusesFurtherQuestionsWithoutACharge() throws Exception {
+	void aFullConversationRefusesFurtherQuestionsBeforeAnyProviderCall() throws Exception {
 		Ready shop = readyShop();
 		String id = read(ask(shop.user(), shop.analysisId(), q("Question one"), null), "$.conversationId");
 		ask(shop.user(), shop.analysisId(), q("Question two"), id); // four messages: the conversation is full
-		int usedBefore = used(shop.user(), "AI_QUERY");
 
 		MvcResult result = chat(shop.user(), shop.analysisId(), q("Question three"), id);
 
 		assertThat(result.getResponse().getStatus()).isEqualTo(409);
 		assertThat(code(result)).isEqualTo("CONVERSATION_FULL");
-		assertThat(used(shop.user(), "AI_QUERY")).isEqualTo(usedBefore);
 		assertThat(storedMessages(shop.analysisId())).isEqualTo(4);
 		assertThat(chat(shop.user(), shop.analysisId(), q("Question three, elsewhere"), null).getResponse().getStatus()).isEqualTo(200); // a new conversation is fine
 	}
 
 	@Test
-	void tooManyConversationsAreRefusedWhetherCreatedEmptyOrByAQuestionAndNeverCharged() throws Exception {
+	void tooManyConversationsAreRefusedWhetherCreatedEmptyOrByAQuestion() throws Exception {
 		Ready shop = readyShop();
 		createConversation(shop.user(), shop.analysisId());
 		createConversation(shop.user(), shop.analysisId());
 		ask(shop.user(), shop.analysisId(), q("Fills the third slot"), null);
-		int usedBefore = used(shop.user(), "AI_QUERY");
 
 		MvcResult empty = postAs(shop.user(), conversationsPath(shop.analysisId()));
 		MvcResult byQuestion = chat(shop.user(), shop.analysisId(), q("Would need a fourth"), null);
@@ -246,7 +239,6 @@ class ChatConversationsIntegrationTest extends ChatIntegrationSupport {
 		assertThat(code(empty)).isEqualTo("TOO_MANY_CONVERSATIONS");
 		assertThat(byQuestion.getResponse().getStatus()).isEqualTo(409);
 		assertThat(code(byQuestion)).isEqualTo("TOO_MANY_CONVERSATIONS");
-		assertThat(used(shop.user(), "AI_QUERY")).isEqualTo(usedBefore); // the reservation rolled back with the refusal
 		assertThat(conversationRows(shop.analysisId())).isEqualTo(3);
 		assertThat(GEMINI.requestCount()).isEqualTo(1); // the refused question never reached the model
 		assertThat(deleteAs(shop.user(), "/api/v1/conversations/" + ids(getAs(shop.user(), conversationsPath(shop.analysisId()))).getFirst())
@@ -264,7 +256,6 @@ class ChatConversationsIntegrationTest extends ChatIntegrationSupport {
 			assertThat(code(result)).isEqualTo("VALIDATION_ERROR");
 		}
 		assertThat(chat(shop.user(), shop.analysisId(), q("").concat("x".repeat(2000 - q("").length()))).getResponse().getStatus()).isEqualTo(200); // exactly the limit is fine
-		assertThat(used(shop.user(), "AI_QUERY")).isEqualTo(1);
 	}
 
 	// ---- one question at a time ----------------------------------------------------------------
@@ -273,7 +264,6 @@ class ChatConversationsIntegrationTest extends ChatIntegrationSupport {
 	void aConversationAnswersOneQuestionAtATimeAndAPendingQuestionIsInvisible() throws Exception {
 		Ready shop = readyShop();
 		String id = read(ask(shop.user(), shop.analysisId(), q("An earlier question"), null), "$.conversationId");
-		int usedBefore = used(shop.user(), "AI_QUERY");
 		CountDownLatch inModel = new CountDownLatch(1);
 		CountDownLatch release = new CountDownLatch(1);
 		GEMINI.answerWith(prompt -> {
@@ -290,7 +280,6 @@ class ChatConversationsIntegrationTest extends ChatIntegrationSupport {
 		try {
 			Future<MvcResult> slow = threads.submit(() -> chat(shop.user(), shop.analysisId(), q("A slow question"), id));
 			assertThat(inModel.await(30, TimeUnit.SECONDS)).isTrue();
-			assertThat(used(shop.user(), "AI_QUERY")).isEqualTo(usedBefore + 1); // reserved before the model call
 
 			MvcResult second = chat(shop.user(), shop.analysisId(), q("Asked at the same time"), id);
 			MvcResult deletion = deleteAs(shop.user(), "/api/v1/conversations/" + id);
@@ -300,7 +289,6 @@ class ChatConversationsIntegrationTest extends ChatIntegrationSupport {
 			assertThat(code(second)).isEqualTo("CONVERSATION_BUSY");
 			assertThat(deletion.getResponse().getStatus()).isEqualTo(409);
 			assertThat(code(deletion)).isEqualTo("CONVERSATION_BUSY");
-			assertThat(used(shop.user(), "AI_QUERY")).isEqualTo(usedBefore + 1); // the refused one cost nothing
 			assertThat((List<String>) JsonPath.read(messages.getResponse().getContentAsString(), "$.items[*].content"))
 					.containsExactly(q("An earlier question"), "default answer"); // the pending question is not listed
 
@@ -313,7 +301,6 @@ class ChatConversationsIntegrationTest extends ChatIntegrationSupport {
 		}
 		GEMINI.answerWith("Free again.");
 		assertThat(getAs(shop.user(), messagesPath(id)).getResponse().getStatus()).isEqualTo(200);
-		assertThat(used(shop.user(), "AI_QUERY")).isEqualTo(usedBefore + 1);
 		// the conversation is not busy any more: a fifth message is refused for being full, not for being busy
 		assertThat(code(chat(shop.user(), shop.analysisId(), q("Is it free?"), id))).isEqualTo("CONVERSATION_FULL");
 	}
@@ -353,9 +340,8 @@ class ChatConversationsIntegrationTest extends ChatIntegrationSupport {
 	}
 
 	@Test
-	void deletingAnAnalysisWhileAQuestionIsBeingAnsweredGivesItsUnitBack() throws Exception {
+	void deletingAnAnalysisWhileAQuestionIsBeingAnsweredLeavesNothingBehind() throws Exception {
 		Ready shop = readyShop();
-		int usedBefore = used(shop.user(), "AI_QUERY");
 		CountDownLatch inModel = new CountDownLatch(1);
 		CountDownLatch release = new CountDownLatch(1);
 		GEMINI.answerWith(prompt -> {
@@ -379,11 +365,9 @@ class ChatConversationsIntegrationTest extends ChatIntegrationSupport {
 				}
 			});
 			assertThat(inModel.await(30, TimeUnit.SECONDS)).isTrue();
-			assertThat(used(shop.user(), "AI_QUERY")).isEqualTo(usedBefore + 1);
 
 			assertThat(deleteAs(shop.user(), "/api/v1/analyses/" + shop.analysisId()).getResponse().getStatus()).isEqualTo(204);
 
-			assertThat(used(shop.user(), "AI_QUERY")).isEqualTo(usedBefore); // the unit came back with the delete
 			release.countDown();
 			Object outcome = pending.get(60, TimeUnit.SECONDS);
 			assertThat(outcome).isNotEqualTo(200);
@@ -392,7 +376,6 @@ class ChatConversationsIntegrationTest extends ChatIntegrationSupport {
 			release.countDown();
 			threads.shutdownNow();
 		}
-		assertThat(used(shop.user(), "AI_QUERY")).isEqualTo(usedBefore); // and the late failure did not return it a second time
 		assertThat(conversationRows(shop.analysisId())).isZero();
 		assertThat(storedMessages(shop.analysisId())).isZero();
 	}

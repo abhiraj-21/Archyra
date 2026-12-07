@@ -1,5 +1,7 @@
 # Weekly Ask AI allowance
 
+> **Superseded (2026-12-07).** Ask AI now runs on each user's own LLM API key ("bring your own key"): the server holds and spends no LLM key, keys are stored AES-256-GCM encrypted per user (`ai_user_keys`), a question goes only to the user's chosen provider with no failover, and Ask AI has no allowance on any plan (only the 10-a-minute rate limit stays). Design record: `Architecture.md` → "Decision: Ask AI with the user's own key". The weekly window, its Monday reset, `resetsAt`, the Ask AI `403 USAGE_LIMIT_EXCEEDED`, the `AI_QUERY` row of `GET /usage`, `LimitPanel`, the "Out of credits" copy, `AI_LIMIT` and `USAGE_RESET_ZONE` were removed. No destructive migration: `UsageType.AI_QUERY` stays (retired), its rows and the `window_start` / `chat_messages.quota_*` columns stay readable and unused. Do not restore this behaviour without a new decision.
+
 Status: built (2026-11-20). Design record: `Architecture.md` → "Decision: Ask AI questions are a weekly allowance". The decisions below were given by the owner and are **binding**.
 
 ## Decisions

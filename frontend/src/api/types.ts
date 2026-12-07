@@ -22,7 +22,8 @@ export const NODE_TYPES = ['REPOSITORY', 'MODULE', 'FILE', 'CLASS', 'INTERFACE',
 export type NodeType = (typeof NODE_TYPES)[number];
 export const EDGE_TYPES = ['IMPORTS', 'CONTAINS', 'CALLS', 'DEPENDS_ON', 'EXTENDS', 'IMPLEMENTS', 'REFERENCES'] as const;
 export type EdgeType = (typeof EDGE_TYPES)[number];
-export type UsageType = 'REPOSITORY_ANALYSIS' | 'AI_QUERY';
+/** The counted usage types. Ask AI has none: every user brings their own provider key. */
+export type UsageType = 'REPOSITORY_ANALYSIS';
 export type ExpertiseLevel = 'BEGINNER' | 'INTERMEDIATE' | 'EXPERT';
 
 export type Role = 'USER' | 'ADMIN';
@@ -265,8 +266,41 @@ export interface AiIndexResponse {
   reason: string | null;
   indexedAt: string | null;
 }
-/** The id of an Ask AI provider as configured on the server (for example `groq`). It is free-form: the chain is configuration, so never switch on it. */
+/** The id of an Ask AI provider as configured on the server (for example `groq`). It is free-form configuration: never switch on it. */
 export type AiProvider = string;
+
+/** GET /ai/providers: one provider a user may bring a key for. Every name and link the UI shows comes from here. */
+export interface AiProviderInfo {
+  id: AiProvider;
+  displayName: string;
+  /** Where the user creates a key (https, from the server's configuration). */
+  keyUrl: string;
+  defaultModel: string;
+  /** One short sentence about the provider's free tier or terms, or null. */
+  freeTierNote: string | null;
+}
+
+export type AiKeyStatus = 'VALID' | 'INVALID';
+
+/** GET/PUT /ai/key: the caller's key without the key. Every other field is null when `configured` is false. */
+export interface AiKeyView {
+  configured: boolean;
+  provider: AiProvider | null;
+  displayName: string | null;
+  last4: string | null;
+  /** The model the user chose; null means the provider's default. */
+  model: string | null;
+  status: AiKeyStatus | null;
+  lastCheckedAt: string | null;
+  lastUsedAt: string | null;
+}
+
+/** PUT /ai/key. The key travels once, to be checked and stored encrypted; it never comes back. */
+export interface SaveAiKeyRequest {
+  provider: AiProvider;
+  apiKey: string;
+  model?: string;
+}
 export interface ChatSource {
   /** The number of the [n] marker in the answer that first cited this node. */
   ref: number;
@@ -323,11 +357,6 @@ export interface UsageEntry {
   /** null for PREMIUM. */
   remaining: number | null;
   limitReached: boolean;
-  /**
-   * ISO-8601 instant the weekly allowance starts again (next Monday 00:00 in the server's reset zone). Only the AI_QUERY entry
-   * has it (also for PREMIUM, where nothing is blocked); the lifetime analysis entry leaves it out.
-   */
-  resetsAt?: string;
 }
 export interface UsageResponse {
   plan: Plan;
@@ -370,10 +399,9 @@ export interface BillingPrice {
   autoRenewAvailable: boolean;
 }
 
-/** A null limit is unlimited. */
+/** A null limit is unlimited. Ask AI has no allowance on any plan (users bring their own key); only `aiQuestionsPerMinute` applies. */
 export interface BillingLimits {
   repositoryAnalyses: number | null;
-  aiQuestionsPerWeek: number | null;
 }
 
 /** GET /billing/plans: every number the payment screen shows. `keyId` (Razorpay's public key) is null while billing is off. */

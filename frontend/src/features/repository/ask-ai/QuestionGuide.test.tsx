@@ -20,23 +20,22 @@ const examples = buildExamples({
 describe('the question guide', () => {
   afterEach(cleanup);
 
-  it('shows the groups, the real names, the things that will not work and the honest counting note', () => {
-    render(<QuestionGuide examples={examples} usage={{ text: '13 of 15 questions left this week', tone: 'normal', allowance: 'The free plan includes 15 free questions per week, and they reset every Monday.' }} onExample={() => undefined} />);
+  it('shows the groups, the real names, the things that will not work and the honest provider note', () => {
+    render(<QuestionGuide examples={examples} onExample={() => undefined} />);
 
     expect(screen.getByRole('heading', { name: 'Questions that work well' })).toBeTruthy();
     for (const group of ['The project', 'How things work', 'Relationships', 'Explain code']) expect(screen.getByRole('heading', { name: group })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'What classes depend on `Service`?' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'What is the role of the `app.web` module?' })).toBeTruthy();
-    expect(screen.getByRole('heading', { name: /Questions that won.t work, or will waste one of your questions/ })).toBeTruthy();
-    const note = screen.getByText(/A question that reaches the AI uses one of your questions/);
-    expect(note.textContent).toContain('isn\'t counted');
-    expect(note.textContent).toContain('13 of 15 questions left this week'); // the server's number, never a literal in the guide
-    expect(note.textContent).toContain('15 free questions per week');
+    expect(screen.getByRole('heading', { name: /Questions that won.t work, or will waste your provider quota/ })).toBeTruthy();
+    const note = screen.getByText(/Questions are sent to your AI provider and use your own quota/);
+    expect(note.textContent).toContain('is stopped first and is not sent');
+    expect(note.textContent).not.toMatch(/\d+ of \d+|per week|credit/);
   });
 
   it('fills the composer on a click and never sends', () => {
     const onExample = vi.fn();
-    render(<QuestionGuide examples={examples} usage={null} onExample={onExample} />);
+    render(<QuestionGuide examples={examples} onExample={onExample} />);
 
     fireEvent.click(screen.getByRole('button', { name: 'Explain `Service`' }));
 
@@ -44,16 +43,11 @@ describe('the question guide', () => {
   });
 
   it('marks placeholder names as such', () => {
-    render(<QuestionGuide examples={buildExamples(undefined)} usage={null} onExample={() => undefined} />);
+    render(<QuestionGuide examples={buildExamples(undefined)} onExample={() => undefined} />);
     expect(screen.getByText(/placeholders until this repository/)).toBeTruthy();
     cleanup();
-    render(<QuestionGuide examples={examples} usage={null} onExample={() => undefined} />);
+    render(<QuestionGuide examples={examples} onExample={() => undefined} />);
     expect(screen.queryByText(/placeholders until this repository/)).toBeNull();
-  });
-
-  it('has nothing in the counting note when the usage has not loaded', () => {
-    render(<QuestionGuide examples={examples} usage={null} onExample={() => undefined} />);
-    expect(screen.getByText(/A question that reaches the AI/).textContent).not.toMatch(/\d+ of \d+/);
   });
 });
 
@@ -64,7 +58,7 @@ function Panel() {
       <GuideToggle open={open} controls="guide" onToggle={() => setOpen((v) => !v)} />
       {open ? (
         <div id="guide">
-          <QuestionGuide examples={examples} usage={null} onExample={() => undefined} />
+          <QuestionGuide examples={examples} onExample={() => undefined} />
         </div>
       ) : null}
     </div>

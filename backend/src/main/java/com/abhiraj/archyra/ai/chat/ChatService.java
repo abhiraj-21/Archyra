@@ -9,17 +9,16 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
-import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.security.authentication.AuthenticationCredentialsNotFoundException;
 import org.springframework.stereotype.Service;
 
 import com.abhiraj.archyra.ai.AiProperties;
 import com.abhiraj.archyra.ai.index.AiIndexService;
-import com.abhiraj.archyra.ai.llm.AllProvidersFailedException;
+import com.abhiraj.archyra.ai.key.AiKeyService;
 import com.abhiraj.archyra.ai.llm.ChatTurn;
+import com.abhiraj.archyra.ai.llm.ProviderException;
 import com.abhiraj.archyra.ai.llm.ProviderGateway;
-import com.abhiraj.archyra.ai.llm.ProviderRegistry;
 import com.abhiraj.archyra.ai.retrieval.CodeItem;
 import com.abhiraj.archyra.ai.retrieval.ContextItem;
 import com.abhiraj.archyra.ai.retrieval.ProjectContext;
@@ -32,7 +31,6 @@ import com.abhiraj.archyra.analysis.AnalysisService;
 import com.abhiraj.archyra.common.AiRuleException;
 import com.abhiraj.archyra.common.InvalidRequestException;
 import com.abhiraj.archyra.common.RateLimitedException;
-import com.abhiraj.archyra.common.ServiceBusyException;
 import com.abhiraj.archyra.graph.NodeInfo;
 import com.abhiraj.archyra.graph.RetrievalGraphService;
 import com.abhiraj.archyra.security.CurrentUser;
@@ -46,16 +44,22 @@ import lombok.extern.slf4j.Slf4j;
  *
  * <ol>
  *   <li><b>Validate</b>, with no side effects: the message, ownership and completion of the analysis, a READY index, the
- *       conversation (yours, this analysis, room left), the rate limit, one question at a time per conversation, and a
- *       provider that is configured and not cooling down. Anything refused here costs nothing.</li>
- *   <li><b>Cache</b>: a hit stores both messages and costs nothing. The key includes the question's intent (overview or specific).</li>
- *   <li><b>Retrieve</b>, still free. A question with no usable context in this repository is refused with
- *       {@code 422 QUESTION_NOT_ANSWERABLE}: never sent to a provider, not counted, nothing stored.</li>
- *   <li><b>Reserve</b> one quota unit and the PENDING question (a short transaction).</li>
- *   <li><b>Build the prompt per provider</b>, <b>call the model</b> through the gateway, <b>ground</b> the citations and verify
- *       every source in Neo4j. No transaction is open meanwhile.</li>
+ *       conversation (yours, this analysis, room left), the rate limit (10 a minute, every plan) and one question at a time
+ *       per conversation.</li>
+ *   <li><b>Key</b>: the caller's own provider key ("bring your own key"). Without one, {@code 409 AI_KEY_REQUIRED}; with one
+ *       its provider refused, {@code 409 AI_KEY_REJECTED}. Nothing is sent anywhere.</li>
+ *   <li><b>Cache</b>: a hit stores both messages and calls no provider. The key includes the question's intent and the
+ *       provider and model.</li>
+ *   <li><b>Retrieve</b> (local, no provider). A question with no usable context in this repository is refused with
+ *       {@code 422 QUESTION_NOT_ANSWERABLE}: never sent to a provider, nothing stored.</li>
+ *   <li>Store the question as PENDING (a short transaction).</li>
+ *   <li><b>Build the prompt</b> for the provider's budget, <b>call the user's provider</b> through the gateway (one attempt,
+ *       never another provider), <b>ground</b> the citations and verify every source in Neo4j. No transaction is open meanwhile.</li>
  *   <li><b>Persist</b> the answer.</li>
- *   <li>Any failure after the reservation <b>refunds</b> exactly once and removes the PENDING question.</li>
+ *   <li>Any failure after step 5 removes the PENDING question and is reported by what the provider said: a refused key
+ *       ({@code AI_KEY_REJECTED}, the key is marked INVALID), a rate limit ({@code PROVIDER_RATE_LIMITED}), an empty account
+ *       ({@code PROVIDER_QUOTA_EXHAUSTED}) or anything else ({@code PROVIDER_UNAVAILABLE}). Nothing is charged, ever: the
+ *       user pays their own provider.</li>
  * </ol>
  *
  * Never logs the question, code, answers or keys: only user id, analysis id, provider, latency, outcome, cached.
@@ -73,7 +77,7 @@ public class ChatService {
 	private final ChatInFlight inFlight;
 	private final ChatAnswerCache cache;
 	private final ProviderGateway gateway;
-	private final ProviderRegistry providers;
+	private final AiKeyService keys;
 	private final RetrievalService retrieval;
 	private final RetrievalGraphService graph;
 	private final ProjectContext project;
@@ -107,15 +111,16 @@ public class ChatService {
 				throw AiRuleException.conversationBusy();
 			}
 			try {
-				if (!gateway.anyUsable()) {
-					throw AiRuleException.unavailable(); // before anything is charged
-				}
+				// 2. the caller's own key: nothing is sent anywhere without one
+				AiKeyService.UserProvider user = keys.forChat(userId);
+				provider = user.settings().id();
 				List<ChatMessage> newest = conversationId == null ? List.of() : newestVisible(conversationId);
 				List<ChatTurn> history = history(newest);
 
-				// 2. cache
+				// 3. cache
 				QuestionIntent intent = QuestionIntents.classify(message);
-				String key = ChatAnswerCache.key(analysisId, message, history, String.valueOf(indexes.describe(analysisId).indexedAt()), intent);
+				String key = ChatAnswerCache.key(analysisId, message, history, String.valueOf(indexes.describe(analysisId).indexedAt()), intent,
+						user.settings().id() + "|" + user.model());
 				Optional<ChatAnswerCache.Entry> hit = cache.get(key);
 				if (hit.isPresent()) {
 					ChatAnswerCache.Entry entry = hit.get();
@@ -125,37 +130,36 @@ public class ChatService {
 					activity.touch(analysisId); // a free cached answer is a use of the repository too
 					provider = entry.provider();
 					return new ChatAnswer(saved.conversationId().toString(), saved.assistantMessageId().toString(), entry.answer(),
-							entry.sources(), true, entry.provider(), providers.displayName(entry.provider()));
+							entry.sources(), true, entry.provider(), displayName(entry.provider(), user));
 				}
 
-				// 3. retrieve: still free. A question that nothing in this repository relates to stops here (422), is never sent to a
-				// provider, is not counted and is not stored; the rate limit above was consumed all the same.
+				// 4. retrieve: local. A question that nothing in this repository relates to stops here (422), is never sent to a
+				// provider and is not stored; the rate limit above was consumed all the same.
 				RetrievedContext context = retrieve(analysisId, message, newest);
 				if (!context.usable()) {
 					throw AiRuleException.questionNotAnswerable();
 				}
 
-				// 4. reserve one unit and the PENDING question; everything from here on refunds exactly once if it fails
-				ChatTransactions.Reservation reservation = reserve(userId, analysisId, conversationId, message);
+				// 5. the PENDING question; everything from here on removes it again if it fails
+				ChatTransactions.Pending pending = transactions.begin(userId, analysisId, conversationId, message);
 				ChatAnswer answer;
 				try {
-					// 5. prompt per provider, call, ground
-					Generated generated = generate(analysisId, message, context, history);
-					provider = generated.provider();
-					// 6. persist
-					ChatTransactions.Saved saved = transactions.complete(reservation, generated.text(),
+					// 6. prompt, call the user's provider, ground
+					Generated generated = generate(analysisId, message, context, history, user);
+					// 7. persist
+					ChatTransactions.Saved saved = transactions.complete(pending, generated.text(),
 							SourcesJson.write(generated.sources()), generated.provider());
 					answer = new ChatAnswer(saved.conversationId().toString(), saved.assistantMessageId().toString(), generated.text(),
-							generated.sources(), false, generated.provider(), providers.displayName(generated.provider()));
+							generated.sources(), false, generated.provider(), user.settings().displayName());
 				}
 				catch (Throwable failure) {
-					// refund once, drop the PENDING question
-					refund(userId, reservation);
-					if (failure instanceof AllProvidersFailedException) {
-						throw AiRuleException.unavailable();
+					discard(pending);
+					if (failure instanceof ProviderException refused) {
+						throw refusal(refused, user);
 					}
 					throw failure;
 				}
+				keys.used(user.handle());
 				cache.put(key, new ChatAnswerCache.Entry(answer.answer(), answer.sources(), answer.provider()));
 				activity.touch(analysisId); // asked about: the repository was used
 				outcome = "OK";
@@ -182,7 +186,25 @@ public class ChatService {
 	private record Generated(String text, List<ChatSource> sources, String provider) {
 	}
 
-	/** What to show the model for the question (no quota is involved, no transaction is open). */
+	/** What the user is told when their provider did not answer. Never retried on another provider. */
+	private AiRuleException refusal(ProviderException failure, AiKeyService.UserProvider user) {
+		return switch (failure.kind()) {
+			case AUTH -> {
+				keys.rejected(user.handle());
+				yield AiRuleException.keyRejected();
+			}
+			case RATE_LIMITED -> AiRuleException.providerRateLimited(failure.retryAfter() == null ? null : failure.retryAfter().toSeconds());
+			case QUOTA -> AiRuleException.providerQuotaExhausted();
+			case UNAVAILABLE, TIMEOUT, NOT_FOUND, EMPTY, OTHER -> AiRuleException.providerUnavailable();
+		};
+	}
+
+	/** The display name of the provider that answered a cached question: the user's own when it is the same id. */
+	private static String displayName(String provider, AiKeyService.UserProvider user) {
+		return provider != null && provider.equals(user.settings().id()) ? user.settings().displayName() : provider;
+	}
+
+	/** What to show the model for the question (no transaction is open). */
 	private RetrievedContext retrieve(UUID analysisId, String message, List<ChatMessage> newest) {
 		String previousQuestion = newest.stream().filter(m -> m.getRole() == MessageRole.USER).map(ChatMessage::getContent).findFirst().orElse(null);
 		List<String> sticky = newest.stream().filter(m -> m.getRole() == MessageRole.ASSISTANT).findFirst()
@@ -190,9 +212,10 @@ public class ChatService {
 		return retrieval.retrieve(new RetrievalRequest(analysisId, message, previousQuestion, sticky));
 	}
 
-	private Generated generate(UUID analysisId, String message, RetrievedContext context, List<ChatTurn> history) {
+	private Generated generate(UUID analysisId, String message, RetrievedContext context, List<ChatTurn> history,
+			AiKeyService.UserProvider user) {
 		String preamble = project.preamble(analysisId);
-		ProviderGateway.Result<PromptBuilder.Built> result = gateway.ask(provider -> {
+		ProviderGateway.Result<PromptBuilder.Built> result = gateway.ask(user.client(), provider -> {
 			PromptBuilder.Built built = prompts.build(provider.contextBudgetTokens(), context, history, message, preamble);
 			return new ProviderGateway.Prepared<>(built.request(), built);
 		});
@@ -243,27 +266,18 @@ public class ChatService {
 	private static final int EXCERPT_LINES = 8;
 	private static final int EXCERPT_CHARS = 800;
 
-	private ChatTransactions.Reservation reserve(UUID userId, UUID analysisId, UUID conversationId, String message) {
-		try {
-			return transactions.reserve(userId, analysisId, conversationId, message);
-		}
-		catch (PessimisticLockingFailureException ex) {
-			log.warn("Gave up waiting for the usage lock of a user: {}", ex.getClass().getSimpleName());
-			throw new ServiceBusyException("Too many requests are being processed for your account. Please try again.");
-		}
-	}
-
 	private ChatTransactions.Saved storeCached(UUID userId, UUID analysisId, UUID conversationId, String message, ChatAnswerCache.Entry entry) {
 		return transactions.storeCached(userId, analysisId, conversationId, message, entry.answer(), SourcesJson.write(entry.sources()),
 				entry.provider());
 	}
 
-	private void refund(UUID userId, ChatTransactions.Reservation reservation) {
+	private void discard(ChatTransactions.Pending pending) {
 		try {
-			transactions.refund(userId, reservation.conversationId(), reservation.userMessageId(), reservation.createdConversation());
+			transactions.discard(pending.conversationId(), pending.userMessageId(), pending.createdConversation());
 		}
 		catch (RuntimeException ex) {
-			log.error("Could not refund the quota unit of question {}; startup recovery will", reservation.userMessageId(), ex);
+			log.error("Could not remove the unanswered question {}; startup recovery will ({})", pending.userMessageId(),
+					ex.getClass().getSimpleName());
 		}
 	}
 

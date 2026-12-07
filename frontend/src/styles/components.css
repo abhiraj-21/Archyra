@@ -90,6 +90,8 @@ input[type="checkbox"]:disabled { opacity: 0.55; cursor: not-allowed; }
 /* ---- chips and badges: ink outline, sentence case, untracked ---- */
 .chip { display: inline-flex; align-items: center; gap: var(--space-2xs); min-height: 24px; padding: 0 var(--space-xs); border: 1px solid var(--color-rule-2); border-radius: var(--radius-input); background: var(--color-cotton); color: var(--color-ink-2); font-size: var(--text-xs); font-weight: 500; line-height: 1; white-space: nowrap; }
 .chip svg { flex-shrink: 0; }
+/* A chip that carries a sentence (an example question, with a long qualified name) wraps instead of widening its column. */
+.chip--wrap { max-width: 100%; padding-block: var(--space-3xs); line-height: 1.4; text-align: left; white-space: normal; overflow-wrap: anywhere; }
 .chip[data-tone="ink"] { border-color: var(--color-ink-2); color: var(--color-ink); }
 .chip[data-tone="error"] { border-color: var(--color-error); color: var(--color-error); background: var(--color-error-soft); }
 .chip[data-tone="success"] { border-color: var(--color-success); color: var(--color-success); background: var(--color-success-soft); }

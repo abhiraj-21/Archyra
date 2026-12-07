@@ -17,7 +17,6 @@ class ChatRateLimitIntegrationTest extends ChatIntegrationSupport {
 			ask(shop.user(), shop.analysisId(), q("Question " + i), null);
 		}
 		int messages = storedMessages(shop.analysisId());
-		int used = used(shop.user(), "AI_QUERY");
 		int calls = FakeProviders.GEMINI.requestCount();
 
 		MvcResult limited = chat(shop.user(), shop.analysisId(), q("Question 4"), null);
@@ -26,7 +25,6 @@ class ChatRateLimitIntegrationTest extends ChatIntegrationSupport {
 		assertThat(code(limited)).isEqualTo("RATE_LIMITED");
 		assertThat(Long.parseLong(limited.getResponse().getHeader("Retry-After"))).isBetween(1L, 60L);
 		assertThat(storedMessages(shop.analysisId())).isEqualTo(messages); // nothing stored
-		assertThat(used(shop.user(), "AI_QUERY")).isEqualTo(used); // nothing charged
 		assertThat(FakeProviders.GEMINI.requestCount()).isEqualTo(calls); // no model call
 	}
 

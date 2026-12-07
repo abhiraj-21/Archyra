@@ -19,8 +19,7 @@ function Mark({ included, label }: { included: boolean; label: string }) {
  */
 export function PremiumComparison({ plans }: { plans: BillingPlans }) {
   const analyses = plans.free.repositoryAnalyses;
-  const questions = plans.free.aiQuestionsPerWeek;
-  const graphRows = PLAN_ROWS.filter((row) => row.feature !== 'Repository analysis' && row.feature !== 'Ask AI');
+  const graphRows = PLAN_ROWS.filter((row) => row.feature !== 'Repository analysis' && !row.feature.startsWith('Ask AI'));
   return (
     <div className="overflow-x-auto">
       <table className="table">
@@ -39,11 +38,17 @@ export function PremiumComparison({ plans }: { plans: BillingPlans }) {
             <td><Mark included label="Unlimited" /></td>
           </tr>
           <tr>
-            <th scope="row" className="font-normal text-ink">Ask AI questions</th>
-            <td>{questions === null ? 'Unlimited' : `${formatNumber(questions)} per week`}</td>
+            <th scope="row" className="font-normal text-ink">
+              Ask AI
+              <span className="block text-xs text-muted">With your own AI provider key: questions use your provider&rsquo;s quota</span>
+            </th>
             <td>
-              <Mark included label="Unlimited" />
-              <span className="block text-xs text-muted">Fair use: up to {formatNumber(plans.aiQuestionsPerMinute)} a minute</span>
+              <Mark included label="Included" />
+              <span className="block text-xs text-muted">Up to {formatNumber(plans.aiQuestionsPerMinute)} a minute</span>
+            </td>
+            <td>
+              <Mark included label="Included" />
+              <span className="block text-xs text-muted">Up to {formatNumber(plans.aiQuestionsPerMinute)} a minute</span>
             </td>
           </tr>
           {graphRows.map((row) => (

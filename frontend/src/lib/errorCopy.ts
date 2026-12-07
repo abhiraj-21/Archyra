@@ -1,5 +1,4 @@
 import { isApiError, type ErrorCode } from '@/api/errors';
-import { outOfCreditsMessage, resetWait } from './resetTime';
 
 /**
  * What the UI says and does for each machine-readable error code. Decisions are made from `code` only; the
@@ -72,12 +71,43 @@ const COPY: Record<string, Entry> = {
   },
   AI_NOT_READY: { title: 'Ask AI is not ready', message: 'This repository is still being prepared for questions. Check its status and try again.', retryable: true },
   AI_REANALYZE_REQUIRED: { title: 'Re-analyze to enable Ask AI', message: 'This analysis cannot be prepared for questions again. Re-analyze the repository to enable Ask AI.', retryable: false },
-  AI_UNAVAILABLE: { title: 'The AI service is busy', message: 'The AI service is busy right now. Your question wasn\'t counted. Try again in a minute.', retryable: true },
   QUESTION_NOT_ANSWERABLE: {
     title: 'Nothing in this repository matches that',
     message:
-      "Not counted: nothing was sent to the AI and it didn't use one of your questions. Edit the question to name a class, a file, or how something works. \"What to ask\" has ideas.",
+      'Nothing was sent to your AI provider, so it used none of your quota. Edit the question to name a class, a file, or how something works. "What to ask" has ideas.',
     retryable: false,
+  },
+  AI_KEY_REQUIRED: {
+    title: 'Add your AI provider key',
+    message: 'Ask AI uses your own API key. Add one to ask questions; nothing was sent.',
+    retryable: false,
+  },
+  AI_KEY_REJECTED: { title: 'Your API key was rejected', message: 'Your API key was rejected. Update it in Settings.', retryable: false },
+  INVALID_API_KEY: { title: 'The provider rejected this key', message: 'Check that you copied the whole key for the provider you chose. Nothing was saved.', retryable: false },
+  INVALID_MODEL: {
+    title: 'The provider did not accept that model',
+    message: 'Check the model id, or leave the field empty to use the default. Nothing was saved.',
+    retryable: false,
+  },
+  PROVIDER_UNREACHABLE: {
+    title: 'Could not reach the provider',
+    message: 'The key could not be checked right now, so nothing was changed. Try again in a moment.',
+    retryable: true,
+  },
+  PROVIDER_RATE_LIMITED: {
+    title: 'Your provider is rate limiting your key',
+    message: 'Wait a moment, then ask again. Your question is still in the box.',
+    retryable: true,
+  },
+  PROVIDER_QUOTA_EXHAUSTED: {
+    title: 'Your provider account is out of credit',
+    message: 'Your AI provider says this key has no credit or quota left. Add credit with the provider, or use another key.',
+    retryable: false,
+  },
+  PROVIDER_UNAVAILABLE: {
+    title: 'Your AI provider could not answer',
+    message: 'Try again in a moment. If you set a custom model, check it in Settings.',
+    retryable: true,
   },
   CONVERSATION_NOT_FOUND: { title: 'Conversation not found', message: 'It may have been deleted. Start a new conversation.', retryable: false },
   CONVERSATION_FULL: { title: 'This conversation is full', message: 'Start a new conversation to keep asking.', retryable: false },
@@ -103,16 +133,9 @@ const COPY: Record<string, Entry> = {
 
 const GENERIC: Entry = { title: 'Something went wrong', message: 'The request failed. Try again in a moment.', retryable: true };
 
-/**
- * `USAGE_LIMIT_EXCEEDED` is two limits: the lifetime analyses (no `resetsAt`, the copy above) and the weekly Ask AI questions,
- * whose body carries `resetsAt`; that one says when the questions are back, computed here from the instant in the reader's time
- * zone (`now` is a parameter for the tests).
- */
-export function describeError(error: unknown, now: number = Date.now()): ErrorCopy {
+/** The copy of an error, by `code` only. `USAGE_LIMIT_EXCEEDED` is the lifetime analysis allowance; Ask AI has none. */
+export function describeError(error: unknown): ErrorCopy {
   if (!isApiError(error)) return { code: 'UNKNOWN', ...GENERIC };
-  if (error.code === 'USAGE_LIMIT_EXCEEDED' && error.resetsAt) {
-    return { code: error.code, title: 'Out of credits', message: outOfCreditsMessage(resetWait(error.resetsAt, now)?.text ?? null), retryable: false };
-  }
   const entry = COPY[error.code] ?? (error.status >= 500 ? GENERIC : { ...GENERIC, retryable: false });
   const message = error.code === 'VALIDATION_ERROR' && error.message ? error.message : entry.message;
   return { code: error.code, ...entry, message, retryAfter: error.retryAfter };

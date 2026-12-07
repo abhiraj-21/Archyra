@@ -5,7 +5,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.stream.Collectors;
 
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
@@ -15,7 +14,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.abhiraj.archyra.ai.AiProperties;
-import com.abhiraj.archyra.ai.llm.ProviderRegistry;
+import com.abhiraj.archyra.ai.llm.ProviderCatalog;
 import com.abhiraj.archyra.analysis.AnalysisService;
 import com.abhiraj.archyra.common.AiRuleException;
 import com.abhiraj.archyra.common.InvalidRequestException;
@@ -38,9 +37,8 @@ public class ConversationService {
 	private final AnalysisService analyses;
 	private final ConversationRepository conversations;
 	private final ChatMessageRepository messages;
-	private final ChatTransactions transactions;
 	private final ChatInFlight inFlight;
-	private final ProviderRegistry providers;
+	private final ProviderCatalog providers;
 	private final AiProperties properties;
 	private final Clock clock;
 
@@ -92,8 +90,8 @@ public class ConversationService {
 	}
 
 	/**
-	 * Removes every conversation and message of an analysis (it is being deleted or has failed). A question that was still
-	 * being answered gets its quota unit back first, so deleting cannot cost anyone a question. Idempotent.
+	 * Removes every conversation and message of an analysis (it is being deleted or has failed), a question still being
+	 * answered included (nothing is charged for questions, so nothing is refunded). Idempotent.
 	 */
 	@Transactional
 	public void purge(UUID analysisId) {
@@ -101,11 +99,7 @@ public class ConversationService {
 		if (found.isEmpty()) {
 			return;
 		}
-		Map<UUID, UUID> userOf = found.stream().collect(Collectors.toMap(Conversation::getId, Conversation::getUserId));
-		List<UUID> ids = List.copyOf(userOf.keySet());
-		for (ChatMessage pending : messages.findPendingIn(ids)) {
-			transactions.refund(userOf.get(pending.getConversationId()), pending.getConversationId(), pending.getId(), false);
-		}
+		List<UUID> ids = found.stream().map(Conversation::getId).toList();
 		messages.deleteByConversationIdIn(ids);
 		conversations.deleteAllByIdIn(ids);
 	}

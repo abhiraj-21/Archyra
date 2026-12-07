@@ -4,9 +4,12 @@ import { env, signIn } from './helpers';
 /**
  * The Ask AI tab against the REAL backend (no mocks). It reuses a COMPLETED analysis of the test account and never starts
  * one. Nothing here spends an AI question: failures are produced by intercepting the chat request and answering it with
- * the backend's own error bodies (route interception only injects network faults, never data). The one test that asks a
- * real question runs only with ARCHYRA_E2E_AI=1, because it spends real provider quota and one AI_QUERY unit.
- * Everything skips, saying why, when the stack, the credentials or a suitable analysis are missing.
+ * the backend's own error bodies (route interception only injects network faults, never data). Asking needs the account's own
+ * AI provider key ("bring your own key"): the tests that type into the composer run only when the account has a VALID key, or
+ * when ARCHYRA_E2E_AI_PROVIDER and ARCHYRA_E2E_AI_KEY are set (the key is then saved for the account through the real
+ * PUT /ai/key, which checks it with the provider). The one test that asks a real question also needs ARCHYRA_E2E_AI=1, because
+ * it spends the provider quota of that key. Everything skips, saying why, when the stack, the credentials, a key or a suitable
+ * analysis are missing. The locked state without a key is in ai-key.spec.ts.
  */
 test.describe.configure({ mode: 'serial' });
 
@@ -18,6 +21,9 @@ let indexRetryable = false;
 let token = '';
 /** A conversation of the account with at least one message (the guide is a collapsible panel there), or null. */
 let busyConversation: string | null = null;
+/** The account has a VALID AI provider key, so the composer is unlocked. */
+let hasKey = false;
+const NO_KEY_REASON = 'the test account has no valid AI provider key: set ARCHYRA_E2E_AI_PROVIDER and ARCHYRA_E2E_AI_KEY to run the composer tests';
 
 async function prepare(playwright: PlaywrightWorkerArgs['playwright'], baseURL: string): Promise<string | null> {
   const missing = ['ARCHYRA_TEST_EMAIL', 'ARCHYRA_TEST_PASSWORD'].filter((v) => !env[v]);
@@ -30,6 +36,12 @@ async function prepare(playwright: PlaywrightWorkerArgs['playwright'], baseURL: 
     if (login.status() !== 200) return 'the test account cannot sign in';
     token = ((await login.json()) as { accessToken: string }).accessToken;
     const headers = { Authorization: `Bearer ${token}` };
+    if (env.ARCHYRA_E2E_AI_PROVIDER && env.ARCHYRA_E2E_AI_KEY) {
+      const saved = await api.put('/api/v1/ai/key', { headers, data: { provider: env.ARCHYRA_E2E_AI_PROVIDER, apiKey: env.ARCHYRA_E2E_AI_KEY } });
+      if (saved.status() !== 200) return `the provider refused the key in ARCHYRA_E2E_AI_KEY (${saved.status()})`;
+    }
+    const key = (await (await api.get('/api/v1/ai/key', { headers })).json()) as { configured: boolean; status: string | null };
+    hasKey = key.configured && key.status === 'VALID';
     const list = (await (await api.get('/api/v1/analyses?page=0&size=50', { headers })).json()) as { items: { analysisId: string; status: string }[] };
     let fallback: { id: string; status: IndexStatus; retryable: boolean } | null = null;
     for (const item of list.items.filter((i) => i.status === 'COMPLETED')) {
@@ -73,10 +85,11 @@ test.afterAll(async () => {
   await shared?.close();
 });
 
-function live(title: string, body: (page: Page) => Promise<void>, needs: 'any' | 'ready' = 'any') {
+function live(title: string, body: (page: Page) => Promise<void>, needs: 'any' | 'ready' | 'key' = 'any') {
   test(title, async () => {
     test.skip(!!skipReason, skipReason ?? '');
-    test.skip(needs === 'ready' && indexStatus !== 'READY', `the account's analysis is ${indexStatus}, not READY`);
+    test.skip(needs !== 'any' && indexStatus !== 'READY', `the account's analysis is ${indexStatus}, not READY`);
+    test.skip(needs === 'key' && !hasKey, NO_KEY_REASON);
     await body(sharedPage);
   });
 }
@@ -118,9 +131,15 @@ live('shows the panel for the index state the analysis is in', async (page) => {
       break;
     case 'READY':
       await expect(page.getByRole('navigation', { name: 'Conversations' })).toBeVisible();
-      await expect(composer(page)).toBeEnabled();
+      if (hasKey) {
+        await expect(composer(page)).toBeEnabled();
+        await expect(page.getByTestId('ai-key-status')).toContainText(/Using .+ \(….{4}\)/);
+      } else {
+        await expect(composer(page)).toBeDisabled();
+        await expect(page.getByRole('heading', { name: 'Add your AI provider key' })).toBeVisible();
+      }
       await expect(page.getByText(/can be wrong/i)).toBeVisible();
-      await expect(page.getByText(/third-party free-tier AI providers/i)).toBeVisible();
+      await expect(page.getByText(/the AI provider you chose/i)).toBeVisible();
       break;
   }
   await expect(page.getByText(/coming soon/i)).toHaveCount(0);
@@ -152,7 +171,7 @@ live('an unknown ?c= falls back to the empty state', async (page) => {
   await page.goto(`${ASK()}?c=00000000-0000-4000-8000-000000000000`);
   await expect(page.getByText(/That conversation no longer exists/i)).toBeVisible();
   await expect(page).not.toHaveURL(/[?&]c=/);
-  await expect(composer(page)).toBeEnabled();
+  await expect(composer(page)).toBeVisible();
 }, 'ready');
 
 live('an example question fills the composer and sends nothing', async (page) => {
@@ -167,7 +186,7 @@ live('an example question fills the composer and sends nothing', async (page) =>
   await expect(composer(page)).toBeFocused();
   expect(chats).toBe(0);
   await page.unroute('**/api/v1/analyses/*/chat');
-}, 'ready');
+}, 'key');
 
 /** The repository's own names for the examples, derived the way the guide derives them, from the graph the API serves. */
 async function ownNames(page: Page): Promise<{ className: string; moduleName: string }> {
@@ -190,7 +209,7 @@ async function ownNames(page: Page): Promise<{ className: string; moduleName: st
   return { className: className as string, moduleName: moduleName as string };
 }
 
-live('the guide shows what to ask and what not to, with this repository\'s own class and module names, and an honest counting note', async (page) => {
+live('the guide shows what to ask and what not to, with this repository\'s own class and module names, and an honest provider note', async (page) => {
   const { className, moduleName } = await ownNames(page);
   await page.goto(ASK());
   await page.getByRole('button', { name: 'New conversation', exact: true }).click();
@@ -201,14 +220,14 @@ live('the guide shows what to ask and what not to, with this repository\'s own c
   await expect(page.getByRole('button', { name: `What classes depend on \`${className}\`?` })).toBeVisible();
   await expect(page.getByRole('button', { name: `Explain \`${className}\`` })).toBeVisible();
   await expect(page.getByRole('button', { name: `What is the role of the \`${moduleName}\` module?` })).toBeVisible();
-  await expect(page.getByRole('heading', { name: /won.t work, or will waste one of your questions/ })).toBeVisible();
+  await expect(page.getByRole('heading', { name: /won.t work, or will waste your provider quota/ })).toBeVisible();
   for (const text of ['Not about this repository', 'Asking the AI to change code', 'How code is tested', 'commit history', 'Swift', 'Each conversation is separate']) {
     await expect(page.getByText(text, { exact: false }).first()).toBeVisible();
   }
-  // the counting note beside the composer states the rule; the count itself is the server's number
-  await expect(page.getByTestId('counting-note')).toContainText("isn't counted");
-  await expect(page.getByTestId('counting-note')).toContainText('even if the answer is "I can\'t tell"');
-  await expect(page.getByRole('status').filter({ hasText: /questions? left|Unlimited questions|No questions left/ })).toBeVisible();
+  // the note beside the composer: questions go to the user's own provider; nothing is counted here
+  await expect(page.getByTestId('provider-note')).toContainText('use your own quota');
+  await expect(page.getByTestId('provider-note')).toContainText('is stopped first and is not sent');
+  await expect(page.getByText(/questions? left|per week|Out of credits/)).toHaveCount(0);
 
   // an example fills the box and sends nothing
   let chats = 0;
@@ -242,107 +261,21 @@ live('in a conversation with messages the guide is a "What to ask" panel that op
   await expect(page.getByRole('heading', { name: 'Questions that work well' })).toHaveCount(0);
 }, 'ready');
 
-live('QUESTION_NOT_ANSWERABLE says the question was not counted, keeps the text, opens the guide and offers no Try again', async (page) => {
+live('QUESTION_NOT_ANSWERABLE says nothing was sent, keeps the text, opens the guide and offers no Try again', async (page) => {
   const hits = await failChat(page, 422, 'QUESTION_NOT_ANSWERABLE');
   await page.goto(ASK());
   await composer(page).fill('Write me a poem about autumn');
   await askButton(page).click();
 
   const notice = page.getByRole('alert').or(page.getByRole('status')).filter({ hasText: 'was not sent' });
-  await expect(notice).toContainText('Not counted');
+  await expect(notice).toContainText('Nothing was sent');
   await expect(notice).toContainText('Write me a poem about autumn');
   await expect(composer(page)).toHaveValue('Write me a poem about autumn'); // kept, to be edited
   await expect(page.getByRole('button', { name: 'Try again' })).toHaveCount(0);
   await expect(page.getByRole('heading', { name: 'Questions that work well' })).toBeVisible();
   expect(hits()).toBe(1);
   await page.unroute('**/api/v1/analyses/*/chat');
-}, 'ready');
-
-// "Out of credits. Upgrade to Premium or wait till hh:mm." (reset under 24 hours away) / "... wait N day(s)." (otherwise).
-const OUT_OF_CREDITS = /^Out of credits\. Upgrade to Premium or wait (till \d\d:\d\d|\d+ days?)\.$/;
-
-live('USAGE_LIMIT_EXCEEDED replaces the composer with the out-of-credits message (the 403 is injected, its body is the backend\'s)', async (page) => {
-  const resetsAt = new Date(Date.now() + 3 * 24 * 3_600_000 + 3_600_000).toISOString(); // 3 days and an hour away: "wait 4 days"
-  const hits = await failChat(page, 403, 'USAGE_LIMIT_EXCEEDED', {}, { resetsAt });
-  await page.goto(ASK());
-  await composer(page).fill('A question that is refused');
-  await askButton(page).click();
-  const message = page.getByTestId('limit-message');
-  await expect(message).toHaveText(OUT_OF_CREDITS);
-  await expect(message).toHaveText('Out of credits. Upgrade to Premium or wait 4 days.');
-  await expect(composer(page)).toHaveCount(0);
-  await page.getByRole('button', { name: 'Upgrade to Premium' }).click();
-  await expect(page.getByRole('dialog')).toBeVisible();
-  await page.keyboard.press('Escape');
-  expect(hits()).toBe(1);
-  await page.unroute('**/api/v1/analyses/*/chat');
-}, 'ready');
-
-live('the usage chip and the counting note say the allowance is weekly, with the server\'s number', async (page) => {
-  const usage = (await (await page.request.get('/api/v1/usage', { headers: { Authorization: `Bearer ${token}` } })).json()) as {
-    plan: string;
-    usage: { usageType: string; limit: number | null; resetsAt?: string }[];
-  };
-  const entry = usage.usage.find((u) => u.usageType === 'AI_QUERY');
-  test.skip(!entry || entry.limit === null, 'the test account is on Premium: no weekly allowance is shown');
-  expect(usage.usage.find((u) => u.usageType === 'REPOSITORY_ANALYSIS')).not.toHaveProperty('resetsAt');
-  expect(Date.parse(entry?.resetsAt ?? '')).toBeGreaterThan(Date.now());
-  await page.goto(ASK());
-  await expect(page.getByTestId('counting-note')).toContainText(`${entry?.limit} free questions per week`);
-  await expect(page.getByRole('status').filter({ hasText: /this week/ })).toBeVisible();
-}, 'ready');
-
-/**
- * The real flow: ask real questions until the backend refuses one, then read the message the page shows. It spends real
- * provider quota (and the account's AI_QUERY units until it is out), so it runs only with ARCHYRA_E2E_AI_EXHAUST=1; an account
- * that is already out of questions is checked without asking anything. Skips, saying why, otherwise.
- */
-live('exhausting the weekly allowance through the real flow shows "Out of credits. Upgrade to Premium or wait ..."', async (page) => {
-  test.setTimeout(10 * 60_000);
-  const headers = { Authorization: `Bearer ${token}` };
-  const read = async () =>
-    (await (await page.request.get('/api/v1/usage', { headers })).json()) as { usage: { usageType: string; limit: number | null; remaining: number | null; limitReached: boolean; resetsAt?: string }[] };
-  const entry = (await read()).usage.find((u) => u.usageType === 'AI_QUERY');
-  test.skip(!entry || entry.limit === null, 'the test account is on Premium: its questions are never limited');
-  const state = entry as { limit: number; remaining: number; limitReached: boolean };
-  test.skip(
-    !state.limitReached && env.ARCHYRA_E2E_AI_EXHAUST !== '1',
-    `the test account has ${state.remaining} of ${state.limit} questions left this week; using them all spends real provider quota, so set ARCHYRA_E2E_AI_EXHAUST=1 to allow it`,
-  );
-  let refusal: { code: string; resetsAt?: string } | null = null;
-  for (let i = 0; !state.limitReached && i < state.limit + 3; i++) {
-    const answer = await page.request.post(`/api/v1/analyses/${analysisId}/chat`, {
-      headers,
-      data: { message: `In one sentence, what is the purpose of this repository? (variant ${Date.now()}-${i})` },
-      timeout: 120_000,
-    });
-    if (answer.status() === 403) {
-      refusal = (await answer.json()) as { code: string; resetsAt?: string };
-      break;
-    }
-    expect([200, 422, 429, 503]).toContain(answer.status()); // a refused or failed question is not counted: just ask the next one
-    await page.waitForTimeout(7_000); // stay under 10 questions a minute
-    const now = (await read()).usage.find((u) => u.usageType === 'AI_QUERY');
-    if (now?.limitReached) break;
-  }
-  if (refusal) {
-    expect(refusal.code).toBe('USAGE_LIMIT_EXCEEDED');
-    expect(Date.parse(refusal.resetsAt ?? '')).toBeGreaterThan(Date.now()); // the 403 body carries the reset moment
-  }
-  const after = (await read()).usage.find((u) => u.usageType === 'AI_QUERY');
-  expect(after?.limitReached).toBe(true);
-  expect(Date.parse(after?.resetsAt ?? '')).toBeGreaterThan(Date.now());
-
-  await page.goto(ASK());
-  await expect(page.getByTestId('limit-message')).toHaveText(OUT_OF_CREDITS);
-  await expect(composer(page)).toHaveCount(0);
-  await page.getByRole('button', { name: 'Upgrade to Premium' }).click();
-  await expect(page.getByRole('dialog')).toBeVisible();
-  await page.keyboard.press('Escape');
-  await page.goto('/settings');
-  await expect(page.getByTestId('ai-usage')).toContainText('per week, resets Monday');
-  await expect(page.getByTestId('ai-usage')).toContainText(OUT_OF_CREDITS);
-}, 'ready');
+}, 'key');
 
 live('RATE_LIMITED shows a countdown and keeps the text', async (page) => {
   await failChat(page, 429, 'RATE_LIMITED', { 'retry-after': '3' });
@@ -356,19 +289,47 @@ live('RATE_LIMITED shows a countdown and keeps the text', async (page) => {
   await expect(composer(page)).toBeEnabled({ timeout: 10_000 }); // the countdown ended
   await expect(composer(page)).toHaveValue('Asked too fast');
   await page.unroute('**/api/v1/analyses/*/chat');
-}, 'ready');
+}, 'key');
 
-live('AI_UNAVAILABLE says the question was not counted, offers Try again and keeps the text', async (page) => {
-  const hits = await failChat(page, 503, 'AI_UNAVAILABLE');
+live('PROVIDER_RATE_LIMITED counts down from the provider\'s Retry-After and keeps the text', async (page) => {
+  await failChat(page, 429, 'PROVIDER_RATE_LIMITED', { 'retry-after': '3' });
+  await page.goto(ASK());
+  await composer(page).fill('My provider is busy');
+  await askButton(page).click();
+  await expect(page.getByText(/Your provider is rate limiting your key/i).first()).toBeVisible();
+  await expect(composer(page)).toBeDisabled();
+  await expect(composer(page)).toBeEnabled({ timeout: 10_000 });
+  await expect(composer(page)).toHaveValue('My provider is busy');
+  await page.unroute('**/api/v1/analyses/*/chat');
+}, 'key');
+
+live('PROVIDER_UNAVAILABLE offers Try again and keeps the text', async (page) => {
+  const hits = await failChat(page, 502, 'PROVIDER_UNAVAILABLE');
   await page.goto(ASK());
   await composer(page).fill('Nobody is home');
   await askButton(page).click();
-  await expect(page.getByText(/wasn.t counted/i)).toBeVisible();
+  await expect(page.getByText(/Your AI provider could not answer/i)).toBeVisible();
   await expect(composer(page)).toHaveValue('Nobody is home');
   await page.getByRole('button', { name: 'Try again' }).click();
   await expect.poll(hits).toBe(2);
   await page.unroute('**/api/v1/analyses/*/chat');
-}, 'ready');
+}, 'key');
+
+live('PROVIDER_QUOTA_EXHAUSTED and AI_KEY_REJECTED say what to do and keep the text, with no Try again', async (page) => {
+  for (const [status, code, text] of [
+    [402, 'PROVIDER_QUOTA_EXHAUSTED', /no credit or quota left/i],
+    [409, 'AI_KEY_REJECTED', /Update it in Settings/i],
+  ] as const) {
+    await failChat(page, status, code);
+    await page.goto(ASK());
+    await composer(page).fill(`Refused with ${code}`);
+    await askButton(page).click();
+    await expect(page.getByText(text).first()).toBeVisible();
+    await expect(composer(page)).toHaveValue(`Refused with ${code}`);
+    await expect(page.getByRole('button', { name: 'Try again' })).toHaveCount(0);
+    await page.unroute('**/api/v1/analyses/*/chat');
+  }
+}, 'key');
 
 live('AI_NOT_READY refreshes the index state and keeps the text', async (page) => {
   await failChat(page, 409, 'AI_NOT_READY');
@@ -380,10 +341,10 @@ live('AI_NOT_READY refreshes the index state and keeps the text', async (page) =
   await expect(page.getByText(/Ask AI is not ready/i)).toBeVisible();
   await expect(composer(page)).toHaveValue('Too early');
   await page.unroute('**/api/v1/analyses/*/chat');
-}, 'ready');
+}, 'key');
 
-test.describe('a real question (spends provider quota and one AI_QUERY unit)', () => {
-  test.skip(process.env.ARCHYRA_E2E_AI !== '1', 'set ARCHYRA_E2E_AI=1 to ask a real question');
+test.describe('a real question (spends the provider quota of the account\'s own key)', () => {
+  test.skip(process.env.ARCHYRA_E2E_AI !== '1', 'set ARCHYRA_E2E_AI=1 (and give the account a key) to ask a real question');
 
   live('gets a real answer with sources, expands one and opens it in the graph', async (page) => {
     await page.goto(ASK());
@@ -403,5 +364,5 @@ test.describe('a real question (spends provider quota and one AI_QUERY unit)', (
       await link.click();
       await expect(page).toHaveURL(/\/architecture\?.*node=/);
     }
-  }, 'ready');
+  }, 'key');
 });

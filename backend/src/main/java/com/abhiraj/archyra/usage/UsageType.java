@@ -1,34 +1,43 @@
 package com.abhiraj.archyra.usage;
 
+import java.util.Arrays;
+import java.util.List;
+
 /**
- * What can be consumed. Every counter, limit and API entry works generically over this enum, so a new category is
- * one value here plus one limit in {@link UsageProperties}. {@code displayName} is what the limit message says; {@code weekly}
- * says whether the allowance resets every Monday instead of lasting for life.
+ * What can be consumed. Every counter, limit and API entry works generically over the {@linkplain #metered() metered}
+ * types, so a new category is one value here plus one limit in {@link UsageProperties}. {@code displayName} is what the
+ * limit message says.
  */
 public enum UsageType {
 
-	REPOSITORY_ANALYSIS("repository analyses", false),
+	REPOSITORY_ANALYSIS("repository analyses", true),
 
 	/**
-	 * One question asked to Ask AI (V1). Reserved before the model is called and returned once if the answer fails. The
-	 * allowance is weekly: it starts again every Monday 00:00 in {@code archyra.usage.reset-zone}.
+	 * Retired: Ask AI questions were a weekly allowance until "bring your own key" (each user now pays their own provider).
+	 * The value stays so that existing {@code user_usage} and {@code usage_ledger} rows still read; it is never charged,
+	 * limited, listed by {@code GET /usage}, recorded in or restored from the ledger.
 	 */
-	AI_QUERY("AI queries", true);
+	AI_QUERY("AI queries", false);
 
 	private final String displayName;
-	private final boolean weekly;
+	private final boolean metered;
 
-	UsageType(String displayName, boolean weekly) {
+	UsageType(String displayName, boolean metered) {
 		this.displayName = displayName;
-		this.weekly = weekly;
+		this.metered = metered;
 	}
 
-	/** True when the counter restarts every week; false for a lifetime allowance. Only weekly rows use {@code window_start}. */
-	public boolean weekly() {
-		return weekly;
+	/** False for a retired type: kept only so stored rows can still be read. */
+	public boolean metered() {
+		return metered;
 	}
 
 	public String displayName() {
 		return displayName;
+	}
+
+	/** The types that are counted, limited and shown, in declaration order. */
+	public static List<UsageType> meteredTypes() {
+		return Arrays.stream(values()).filter(UsageType::metered).toList();
 	}
 }

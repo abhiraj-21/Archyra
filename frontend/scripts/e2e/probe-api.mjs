@@ -189,8 +189,16 @@ async function main() {
     const unknownConversation = await call('/conversations/00000000-0000-0000-0000-000000000000/messages', { token });
     report('GET /conversations/{random}/messages', unknownConversation);
     check('an unknown conversation is 404 CONVERSATION_NOT_FOUND', unknownConversation.status === 404 && unknownConversation.json?.code === 'CONVERSATION_NOT_FOUND');
-    const aiUsage = (await call('/usage', { token })).json?.usage?.find((u) => u.usageType === 'AI_QUERY');
-    check('/usage carries an AI_QUERY entry', aiUsage !== undefined && typeof aiUsage.used === 'number');
+    const usageTypes = ((await call('/usage', { token })).json?.usage ?? []).map((u) => u.usageType);
+    check('/usage has no Ask AI entry (bring your own key)', !usageTypes.includes('AI_QUERY'));
+    const providers = await call('/ai/providers', { token });
+    report('GET /ai/providers', providers);
+    check('providers have id, displayName, an https keyUrl and defaultModel',
+      Array.isArray(providers.json) && providers.json.every((p) => typeof p.id === 'string' && typeof p.displayName === 'string'
+        && typeof p.keyUrl === 'string' && p.keyUrl.startsWith('https://') && typeof p.defaultModel === 'string'));
+    const key = await call('/ai/key', { token });
+    report('GET /ai/key', key);
+    check('the key view never carries a key', key.json !== undefined && !('apiKey' in key.json) && typeof key.json.configured === 'boolean');
     report('DELETE /analyses/{random}', await call('/analyses/00000000-0000-0000-0000-000000000000', { token, method: 'DELETE' }));
   }
 

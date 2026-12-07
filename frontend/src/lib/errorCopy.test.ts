@@ -4,66 +4,73 @@ import { describeDeleteError, describeError, describeOAuthError, OAUTH_FALLBACK 
 
 describe('Ask AI error copy', () => {
   it('says what happened and what to do for every Ask AI code', () => {
-    for (const code of ['AI_NOT_READY', 'AI_REANALYZE_REQUIRED', 'AI_UNAVAILABLE', 'CONVERSATION_NOT_FOUND', 'CONVERSATION_FULL', 'CONVERSATION_BUSY', 'TOO_MANY_CONVERSATIONS']) {
+    for (const code of ['AI_NOT_READY', 'AI_REANALYZE_REQUIRED', 'CONVERSATION_NOT_FOUND', 'CONVERSATION_FULL', 'CONVERSATION_BUSY', 'TOO_MANY_CONVERSATIONS']) {
       const copy = describeError(new ApiError(409, code, 'server text'));
       expect(copy.title, code).not.toBe('Something went wrong');
       expect(copy.message, code).not.toContain('server text');
     }
   });
+});
 
-  it('tells the user an unavailable AI did not count their question', () => {
-    expect(describeError(new ApiError(503, 'AI_UNAVAILABLE', 'x'))).toMatchObject({ retryable: true, message: expect.stringContaining('wasn\'t counted') });
+describe('bring-your-own-key copy', () => {
+  const codes = [
+    'AI_KEY_REQUIRED',
+    'AI_KEY_REJECTED',
+    'INVALID_API_KEY',
+    'INVALID_MODEL',
+    'PROVIDER_UNREACHABLE',
+    'PROVIDER_RATE_LIMITED',
+    'PROVIDER_QUOTA_EXHAUSTED',
+    'PROVIDER_UNAVAILABLE',
+  ];
+
+  it('has specific copy for every key and provider code, never the server text and never a provider name', () => {
+    for (const code of codes) {
+      const copy = describeError(new ApiError(400, code, 'server text from Groq'));
+      expect(copy.title, code).not.toBe('Something went wrong');
+      expect(copy.message, code).not.toContain('server text');
+      expect(`${copy.title} ${copy.message}`, code).not.toMatch(/Gemini|Groq|OpenAI|Anthropic|Claude|OpenRouter|Cohere/);
+    }
+  });
+
+  it('tells a user with a rejected key exactly what to do', () => {
+    expect(describeError(new ApiError(409, 'AI_KEY_REJECTED', 'x')).message).toBe('Your API key was rejected. Update it in Settings.');
+  });
+
+  it('says nothing was saved or changed when a key could not be stored', () => {
+    expect(describeError(new ApiError(400, 'INVALID_API_KEY', 'x')).message).toContain('Nothing was saved');
+    expect(describeError(new ApiError(400, 'INVALID_MODEL', 'x')).message).toContain('Nothing was saved');
+    expect(describeError(new ApiError(502, 'PROVIDER_UNREACHABLE', 'x'))).toMatchObject({ retryable: true, message: expect.stringContaining('nothing was changed') });
+  });
+
+  it('lets a rate-limited or unavailable provider be retried, but not an empty account', () => {
+    expect(describeError(new ApiError(429, 'PROVIDER_RATE_LIMITED', 'x', 42))).toMatchObject({ retryable: true, retryAfter: 42 });
+    expect(describeError(new ApiError(502, 'PROVIDER_UNAVAILABLE', 'x')).retryable).toBe(true);
+    expect(describeError(new ApiError(402, 'PROVIDER_QUOTA_EXHAUSTED', 'x')).retryable).toBe(false);
+  });
+
+  it('no longer knows the removed AI_UNAVAILABLE code (generic copy)', () => {
+    expect(describeError(new ApiError(503, 'AI_UNAVAILABLE', 'x')).title).toBe('Something went wrong');
   });
 });
 
 describe('USAGE_LIMIT_EXCEEDED copy', () => {
-  const now = Date.parse('2026-11-22T10:00:00Z');
-
-  it('keeps the lifetime analysis copy when the body has no resetsAt', () => {
-    const copy = describeError(new ApiError(403, 'USAGE_LIMIT_EXCEEDED', 'server text'), now);
+  it('is the lifetime analysis allowance: Ask AI has none', () => {
+    const copy = describeError(new ApiError(403, 'USAGE_LIMIT_EXCEEDED', 'server text'));
 
     expect(copy).toMatchObject({ code: 'USAGE_LIMIT_EXCEEDED', title: 'Free analyses used up', retryable: false });
     expect(copy.message).toContain('Delete an old analysis');
-  });
-
-  it('says when the weekly Ask AI questions are back, by the code and the resetsAt of the body, never the server text', () => {
-    const soon = describeError(new ApiError(403, 'USAGE_LIMIT_EXCEEDED', 'server text', undefined, '2026-11-22T18:30:00Z'), now);
-    const days = describeError(new ApiError(403, 'USAGE_LIMIT_EXCEEDED', 'server text', undefined, '2026-11-25T10:00:00Z'), now);
-    const oneDay = describeError(new ApiError(403, 'USAGE_LIMIT_EXCEEDED', 'server text', undefined, '2026-11-23T10:00:00Z'), now);
-
-    expect(soon).toMatchObject({ title: 'Out of credits', retryable: false });
-    expect(soon.message).toMatch(/^Out of credits\. Upgrade to Premium or wait till \d\d:\d\d\.$/);
-    expect(days.message).toBe('Out of credits. Upgrade to Premium or wait 3 days.');
-    expect(oneDay.message).toBe('Out of credits. Upgrade to Premium or wait 1 day.');
-    expect([soon, days, oneDay].map((copy) => copy.message).join()).not.toContain('server text');
-  });
-
-  it('ignores a resetsAt that is not a date and falls back to the lifetime copy only without one', () => {
-    const copy = describeError(new ApiError(403, 'USAGE_LIMIT_EXCEEDED', 'x', undefined, 'garbage'), now);
-
-    expect(copy.message).toBe('Out of credits. Upgrade to Premium or wait for the weekly reset.');
-  });
-});
-
-describe('ApiError.resetsAt', () => {
-  it('is read from a USAGE_LIMIT_EXCEEDED body, only when it is a real date', async () => {
-    const { errorFromResponse } = await import('@/api/errors');
-    const body = (resetsAt: unknown) => new Response(JSON.stringify({ code: 'USAGE_LIMIT_EXCEEDED', message: 'm', resetsAt }), { status: 403 });
-
-    expect((await errorFromResponse(body('2026-11-22T18:30:00Z'))).resetsAt).toBe('2026-11-22T18:30:00Z');
-    expect((await errorFromResponse(body('not a date'))).resetsAt).toBeUndefined();
-    expect((await errorFromResponse(body(12345))).resetsAt).toBeUndefined();
-    expect((await errorFromResponse(new Response(JSON.stringify({ code: 'USAGE_LIMIT_EXCEEDED', message: 'm' }), { status: 403 }))).resetsAt).toBeUndefined();
+    expect(copy.message).not.toContain('Out of credits');
   });
 });
 
 describe('QUESTION_NOT_ANSWERABLE copy', () => {
-  it('says the question was not counted, tells the user to edit it, and is not a retry', () => {
+  it('says nothing was sent to the provider, tells the user to edit it, and is not a retry', () => {
     const copy = describeError(new ApiError(422, 'QUESTION_NOT_ANSWERABLE', 'server text'));
 
     expect(copy).toMatchObject({ code: 'QUESTION_NOT_ANSWERABLE', retryable: false });
     expect(copy.title).not.toBe('Something went wrong');
-    expect(copy.message).toContain('Not counted');
+    expect(copy.message).toContain('Nothing was sent');
     expect(copy.message).toContain('Edit the question');
     expect(copy.message).not.toContain('server text');
   });

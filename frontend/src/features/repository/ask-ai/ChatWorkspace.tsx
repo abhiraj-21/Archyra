@@ -8,16 +8,17 @@ import { Notice } from '@/components/ui/Notice';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { ErrorState } from '@/components/ui/States';
 import { useCountdown } from '@/components/ui/useCountdown';
-import { useAiUsage } from '@/hooks/useAccount';
+import { AiKeyManager } from '@/features/ai-key/AiKeyManager';
+import { useAiKey, useRefreshAiKey } from '@/hooks/useAiKey';
 import { useGraph } from '@/hooks/useWorkspace';
 import { useAskQuestion, useConversationMessages, useConversations, useCreateConversation, useDeleteConversation, useRefreshAiIndex } from '@/hooks/useAskAi';
-import { questionsLabel, retrySeconds } from '@/lib/askAi';
-import { buildExamples, COUNTING_NOTE } from '@/lib/askGuide';
+import { chatLockReason } from '@/lib/aiKey';
+import { retrySeconds } from '@/lib/askAi';
+import { buildExamples, PROVIDER_NOTE } from '@/lib/askGuide';
 import { describeError } from '@/lib/errorCopy';
 import { ChatThread } from './ChatThread';
 import { Composer, DATA_USE_NOTE } from './Composer';
 import { ConversationList } from './ConversationList';
-import { LimitPanel } from './LimitPanel';
 import { GuideToggle, QuestionGuide } from './QuestionGuide';
 
 interface Failure {
@@ -38,7 +39,8 @@ export function ChatWorkspace({ analysisId, index }: { analysisId: string; repos
   const create = useCreateConversation(analysisId);
   const remove = useDeleteConversation(analysisId);
   const ask = useAskQuestion(analysisId);
-  const usage = useAiUsage();
+  const aiKey = useAiKey();
+  const refreshKey = useRefreshAiKey();
   const refreshIndex = useRefreshAiIndex(analysisId);
   // The examples use this repository's own names, from the graph the Architecture tab already caches (placeholders until it is there).
   const graph = useGraph(analysisId, true);
@@ -49,9 +51,6 @@ export function ChatWorkspace({ analysisId, index }: { analysisId: string; repos
   const [draft, setDraft] = useState('');
   const [pending, setPending] = useState<{ conversation: string | null; message: string } | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
-  // The server refused a question for the limit: `resetsAt` is from its body. Kept until `/usage`, fetched after that moment, says the
-  // questions are back (a limit that the entry already reports needs no state).
-  const [limitHit, setLimitHit] = useState<{ resetsAt: string | undefined } | null>(null);
   const [rateLimit, setRateLimit] = useState<{ id: number; seconds: number } | null>(null);
   const [listOpen, setListOpen] = useState(false);
   const [missing, setMissing] = useState(false);
@@ -107,32 +106,19 @@ export function ChatWorkspace({ analysisId, index }: { analysisId: string; repos
   };
 
   const handleFailure = (error: unknown, text: string, id: number) => {
-    if (hasCode(error, 'USAGE_LIMIT_EXCEEDED')) {
-      setLimitHit({ resetsAt: error.resetsAt });
-      void usage.refetch(); // the count and the reset moment are the server's
-      return;
-    }
     if (hasCode(error, 'AI_NOT_READY')) void refreshIndex();
+    // the key is missing or the provider refused it: the key line above turns into the setup card or the "rejected" banner
+    if (hasCode(error, 'AI_KEY_REQUIRED', 'AI_KEY_REJECTED')) void refreshKey();
     if (hasCode(error, 'QUESTION_NOT_ANSWERABLE')) setGuideOpen(true); // the text stays in the box; the guide says what to ask instead
-    if (hasCode(error, 'RATE_LIMITED')) setRateLimit({ id, seconds: retrySeconds(isApiError(error) ? error.retryAfter : undefined) });
+    if (hasCode(error, 'RATE_LIMITED', 'PROVIDER_RATE_LIMITED')) setRateLimit({ id, seconds: retrySeconds(isApiError(error) ? error.retryAfter : undefined) });
     setFailure({ id, message: text, error });
   };
 
   const items = conversations.data?.items ?? [];
   const sendingHere = pending !== null && pending.conversation === selectedId;
-  const entry = usage.entry;
-  const limitReached = limitHit !== null || entry?.limitReached === true;
-  const limitResetsAt = entry?.limitReached ? entry.resetsAt : (limitHit?.resetsAt ?? entry?.resetsAt);
-  // The week turned: a `/usage` read at or after the reset that no longer reports the limit ends the refusal, so the composer is back.
-  const entryLimitReached = entry?.limitReached;
-  const usageReadAt = usage.dataUpdatedAt;
-  useEffect(() => {
-    if (limitHit === null) return;
-    const reset = Date.parse(limitHit.resetsAt ?? '');
-    if (!Number.isNaN(reset) && entryLimitReached === false && usageReadAt >= reset) setLimitHit(null);
-  }, [limitHit, entryLimitReached, usageReadAt]);
-  const disabledReason = sendingHere ? 'Waiting for the answer…' : rateLimit ? 'Too many questions. Wait for the countdown to end.' : null;
-  const usageLabel = entry ? questionsLabel(entry) : null;
+  // No key, or a key the provider refused: the composer is locked with one line saying why (the guide stays usable).
+  const lockReason = chatLockReason(aiKey.data);
+  const disabledReason = lockReason ?? (sendingHere ? 'Waiting for the answer…' : rateLimit ? 'Too many questions. Wait for the countdown to end.' : null);
   const onExample = (question: string) => {
     setDraft(question);
     composer.current?.focus();
@@ -155,8 +141,10 @@ export function ChatWorkspace({ analysisId, index }: { analysisId: string; repos
     <Notice tone="info" title="That conversation no longer exists">Pick another one, or start a new conversation.</Notice>
   ) : null;
 
+  // The chat is a fixed-height column whose thread scrolls. The key setup form is too tall to share it (it squeezed the guide to
+  // one line), so while the form is shown the height is released and the page scrolls instead.
   return (
-    <div className="mx-auto grid w-full max-w-[72rem] gap-md px-md py-md sm:px-lg lg:h-[calc(100dvh-11rem)] lg:min-h-[32rem] lg:grid-cols-[17rem_minmax(0,1fr)]">
+    <div className="mx-auto grid w-full max-w-[72rem] gap-md px-md py-md sm:px-lg lg:h-[calc(100dvh-11rem)] lg:has-[[data-key-setup]]:h-auto lg:min-h-[32rem] lg:grid-cols-[17rem_minmax(0,1fr)]">
       <aside className="grid content-start gap-sm lg:overflow-y-auto">
         <Button className="lg:hidden" variant="quiet" icon={<PanelLeft size={16} aria-hidden="true" />} aria-expanded={listOpen} aria-controls="ai-conversations" onClick={() => setListOpen((open) => !open)}>
           Conversations
@@ -196,6 +184,7 @@ export function ChatWorkspace({ analysisId, index }: { analysisId: string; repos
       </aside>
 
       <section className="flex min-h-[28rem] min-w-0 flex-col gap-sm lg:min-h-0" aria-label="Chat">
+        <AiKeyManager variant="compact" />
         {index.reason ? <p className="text-xs text-muted">{index.reason}</p> : null}
         {messages.isError && !messages.data && !hasCode(messages.error, 'CONVERSATION_NOT_FOUND') ? (
           <ErrorState compact error={messages.error} onRetry={() => void messages.refetch()} />
@@ -206,33 +195,23 @@ export function ChatWorkspace({ analysisId, index }: { analysisId: string; repos
             pendingMessage={sendingHere ? pending.message : null}
             status={failureNotice}
             loading={selectedId !== null && messages.isPending}
-            emptyState={<QuestionGuide examples={examples} usage={usageLabel} onExample={onExample} />}
+            emptyState={<QuestionGuide examples={examples} onExample={onExample} />}
           />
         )}
         <div className="grid gap-xs border-t border-rule pt-sm">
           {guideOpen && !conversationIsEmpty ? (
             <div id={guideId} className="max-h-[40dvh] overflow-y-auto rounded-card border border-rule p-md">
-              <QuestionGuide examples={examples} usage={usageLabel} onExample={onExample} />
+              <QuestionGuide examples={examples} onExample={onExample} />
             </div>
           ) : null}
-          <div className="flex flex-wrap items-center justify-between gap-xs">
-            {usageLabel ? (
-              <p className="text-xs">
-                <span className="chip" data-tone={usageLabel.tone === 'normal' ? undefined : usageLabel.tone} role="status">{usageLabel.text}</span>
-              </p>
-            ) : (
-              <span />
-            )}
-            {conversationIsEmpty ? null : <GuideToggle open={guideOpen} controls={guideId} onToggle={() => setGuideOpen((open) => !open)} />}
-          </div>
-          {limitReached ? (
-            <LimitPanel resetsAt={limitResetsAt} />
-          ) : (
-            <Composer ref={composer} value={draft} onChange={setDraft} onSend={() => void send(draft.trim())} disabledReason={disabledReason} sending={sendingHere} />
+          {conversationIsEmpty ? null : (
+            <div className="flex flex-wrap items-center justify-end gap-xs">
+              <GuideToggle open={guideOpen} controls={guideId} onToggle={() => setGuideOpen((open) => !open)} />
+            </div>
           )}
-          <p className="max-w-[80ch] text-xs text-muted" data-testid="counting-note">
-            {usageLabel?.allowance ? `${usageLabel.allowance} ` : null}
-            {COUNTING_NOTE}
+          <Composer ref={composer} value={draft} onChange={setDraft} onSend={() => void send(draft.trim())} disabledReason={disabledReason} sending={sendingHere} />
+          <p className="max-w-[80ch] text-xs text-muted" data-testid="provider-note">
+            {PROVIDER_NOTE}
           </p>
           <p className="max-w-[80ch] text-xs text-muted">{DATA_USE_NOTE}</p>
         </div>
@@ -249,9 +228,12 @@ function FailureNotice({ failure, onRetry, onNewConversation, onRateLimitDone, r
   rateSeconds: number | undefined;
 }) {
   const { error } = failure;
-  if (hasCode(error, 'RATE_LIMITED')) return <RateLimitNotice seconds={rateSeconds ?? retrySeconds(undefined)} onDone={onRateLimitDone} />;
-  if (hasCode(error, 'AI_UNAVAILABLE') || hasCode(error, 'TIMEOUT') || hasCode(error, 'NETWORK_ERROR')) {
-    const copy = describeError(hasCode(error, 'AI_UNAVAILABLE') ? error : new ApiError(503, 'AI_UNAVAILABLE', '')) // a client timeout (about 75 s) reads the same: not counted;
+  if (hasCode(error, 'RATE_LIMITED', 'PROVIDER_RATE_LIMITED')) {
+    return <RateLimitNotice provider={hasCode(error, 'PROVIDER_RATE_LIMITED')} seconds={rateSeconds ?? retrySeconds(undefined)} onDone={onRateLimitDone} />;
+  }
+  if (hasCode(error, 'PROVIDER_UNAVAILABLE', 'TIMEOUT', 'NETWORK_ERROR')) {
+    // a client timeout (about 75 s) reads the same as the provider not answering: try again
+    const copy = describeError(hasCode(error, 'PROVIDER_UNAVAILABLE') ? error : new ApiError(502, 'PROVIDER_UNAVAILABLE', ''));
     return (
       <Notice tone="error" title={copy.title} action={<Button size="sm" onClick={onRetry}>Try again</Button>}>
         {copy.message}
@@ -283,13 +265,13 @@ function FailureNotice({ failure, onRetry, onNewConversation, onRateLimitDone, r
   );
 }
 
-function RateLimitNotice({ seconds, onDone }: { seconds: number; onDone: () => void }) {
+function RateLimitNotice({ seconds, onDone, provider }: { seconds: number; onDone: () => void; provider: boolean }) {
   const left = useCountdown(seconds);
   useEffect(() => {
     if (left === 0) onDone();
   }, [left, onDone]);
   return (
-    <Notice tone="warn" title="Too many questions">
+    <Notice tone="warn" title={provider ? 'Your provider is rate limiting your key' : 'Too many questions'}>
       <span aria-live="polite">{left > 0 ? <>You can ask again in <span className="num">{left}</span>&nbsp;s. Your question is still in the box.</> : 'You can ask again now.'}</span>
     </Notice>
   );

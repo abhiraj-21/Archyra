@@ -44,8 +44,8 @@ public class UsageLedgerEntry {
 	private int usedCount;
 
 	/**
-	 * The weekly window {@code used_count} was consumed in; only a weekly type has one. An entry with none (a lifetime
-	 * type, or a weekly one written before the allowance became weekly) restores nothing for a weekly type.
+	 * Unused since Ask AI stopped having a weekly allowance ("bring your own key"); kept so old {@code AI_QUERY} rows still
+	 * read (no destructive migration). Nothing writes or reads it any more.
 	 */
 	@Column(name = "window_start")
 	private Instant windowStart;

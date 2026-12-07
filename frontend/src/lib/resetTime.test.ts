@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DAY_MS, msUntilReset, outOfCreditsMessage, resetWait, timeUntil, whenPhrase } from './resetTime';
+import { DAY_MS, msUntilReset, resetWait, timeUntil, whenPhrase } from './resetTime';
 
 const KOLKATA = 'Asia/Kolkata';
 const NEW_YORK = 'America/New_York';
@@ -105,25 +105,6 @@ describe('resetWait: past, missing and garbled values', () => {
     expect(resetWait(null)).toBeNull();
     expect(resetWait('')).toBeNull();
     expect(resetWait('next monday')).toBeNull();
-  });
-});
-
-describe('outOfCreditsMessage', () => {
-  it('reads naturally for a time and for days', () => {
-    expect(outOfCreditsMessage('till 05:30')).toBe('Out of credits. Upgrade to Premium or wait till 05:30.');
-    expect(outOfCreditsMessage('3 days')).toBe('Out of credits. Upgrade to Premium or wait 3 days.');
-    expect(outOfCreditsMessage('1 day')).toBe('Out of credits. Upgrade to Premium or wait 1 day.');
-  });
-
-  it('still reads when the time is unknown', () => {
-    expect(outOfCreditsMessage(null)).toBe('Out of credits. Upgrade to Premium or wait for the weekly reset.');
-  });
-
-  it('composes with resetWait', () => {
-    const now = at('2026-11-22T10:00:00Z');
-    expect(outOfCreditsMessage(resetWait('2026-11-22T14:30:00Z', now, 'UTC')?.text ?? null)).toBe('Out of credits. Upgrade to Premium or wait till 14:30.');
-    expect(outOfCreditsMessage(resetWait('2026-11-25T10:00:00Z', now, 'UTC')?.text ?? null)).toBe('Out of credits. Upgrade to Premium or wait 3 days.');
-    expect(outOfCreditsMessage(resetWait('2026-11-23T10:00:00Z', now, 'UTC')?.text ?? null)).toBe('Out of credits. Upgrade to Premium or wait 1 day.');
   });
 });
 

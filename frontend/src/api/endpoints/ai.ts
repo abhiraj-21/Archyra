@@ -1,9 +1,9 @@
 import { http } from '../http';
-import type { AiIndexResponse, ChatAnswer, ChatMessage, ChatQuestion, ConversationSummary, Page } from '../types';
+import type { AiIndexResponse, AiKeyView, AiProviderInfo, ChatAnswer, ChatMessage, ChatQuestion, ConversationSummary, Page, SaveAiKeyRequest } from '../types';
 
 const a = (analysisId: string) => `/analyses/${encodeURIComponent(analysisId)}`;
 
-/** A question may take a while (retrieval plus a model, with a fallback): the client gives up at about 75 s. */
+/** A question may take a while (retrieval plus the user's provider): the client gives up at about 75 s. */
 export const ASK_TIMEOUT_MS = 75_000;
 
 export const getAiIndex = (analysisId: string, signal?: AbortSignal) => http<AiIndexResponse>(`${a(analysisId)}/ai-index`, { signal });
@@ -18,3 +18,12 @@ export const listMessages = (conversationId: string, page: number, size: number,
 
 export const askQuestion = (analysisId: string, question: ChatQuestion, signal?: AbortSignal) =>
   http<ChatAnswer>(`${a(analysisId)}/chat`, { method: 'POST', body: question, signal, timeoutMs: ASK_TIMEOUT_MS });
+
+// ---- the user's own provider key ("bring your own key") ----
+
+export const getAiProviders = (signal?: AbortSignal) => http<AiProviderInfo[]>('/ai/providers', { signal });
+export const getAiKey = (signal?: AbortSignal) => http<AiKeyView>('/ai/key', { signal });
+/** Checks the key with its provider (a real call) and stores it encrypted; the answer never contains the key. */
+export const saveAiKey = (request: SaveAiKeyRequest) => http<AiKeyView>('/ai/key', { method: 'PUT', body: request, timeoutMs: ASK_TIMEOUT_MS });
+export const testAiKey = () => http<AiKeyView>('/ai/key/test', { method: 'POST', timeoutMs: ASK_TIMEOUT_MS });
+export const deleteAiKey = () => http<void>('/ai/key', { method: 'DELETE' });

@@ -133,7 +133,6 @@ class AiIndexPipelineIntegrationTest extends AiIntegrationSupport {
 		assertThat((String) json(failed, "$.reason")).contains("retry");
 		assertThat((int) json(failed, "$.chunkCount")).isPositive();
 		int analysesUsed = used(owner, "REPOSITORY_ANALYSIS");
-		int questionsUsed = used(owner, "AI_QUERY");
 
 		MvcResult retry = postAs(owner, indexPath(id));
 
@@ -141,7 +140,6 @@ class AiIndexPipelineIntegrationTest extends AiIntegrationSupport {
 		assertThat((String) json(retry, "$.status")).isEqualTo("INDEXING");
 		awaitIndexStatus(owner, id, "READY");
 		assertThat(used(owner, "REPOSITORY_ANALYSIS")).isEqualTo(analysesUsed); // a retry costs nothing
-		assertThat(used(owner, "AI_QUERY")).isEqualTo(questionsUsed);
 		assertThat(postAs(owner, indexPath(id)).getResponse().getStatus()).isEqualTo(200); // idempotent once READY
 		assertThat(jdbc.queryForObject("SELECT count(*) FROM code_chunks WHERE analysis_id = ? AND embedding IS NULL",
 				Integer.class, id)).isZero();

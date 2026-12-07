@@ -88,7 +88,7 @@ export function ConversationList({ conversations, selectedId, creating, createEr
         }
       >
         <div className="grid gap-sm">
-          <p>&ldquo;{toDelete?.title}&rdquo; and its messages are deleted. This cannot be undone, and it does not give back any of your free questions.</p>
+          <p>&ldquo;{toDelete?.title}&rdquo; and its messages are deleted. This cannot be undone.</p>
           {deleteCopy ? <Notice tone="error" title={deleteCopy.title}>{deleteCopy.message}</Notice> : null}
         </div>
       </Dialog>

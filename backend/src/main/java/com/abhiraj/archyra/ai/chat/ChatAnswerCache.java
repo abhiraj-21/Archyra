@@ -19,8 +19,9 @@ import com.github.benmanes.caffeine.cache.Caffeine;
 
 /**
  * Answers that were already given. The key is the analysis, the normalised question, the history that would be sent, the
- * version of the index and the question's intent (overview or specific), so the same question in the same situation is a hit and a re-indexed analysis is not. A hit
- * costs no quota. Only successful, grounded answers are stored, never failures. The key is a hash: no question text is
+ * version of the index, the question's intent (overview or specific) and the provider and model that would answer, so the
+ * same question in the same situation is a hit, a re-indexed analysis is not, and a user who switched provider or model gets
+ * a fresh answer. Never a key or any part of one. A hit calls no provider. Only successful, grounded answers are stored, never failures. The key is a hash: no question text is
  * kept as a key. Single instance, in memory.
  */
 @Component
@@ -44,17 +45,23 @@ class ChatAnswerCache {
 	}
 
 	/** The key of a question as an overview or a specific one: an overview answer is never reused for a specific question. */
-	static String key(UUID analysisId, String message, List<ChatTurn> history, String indexVersion, QuestionIntent intent) {
+	static String key(UUID analysisId, String message, List<ChatTurn> history, String indexVersion, QuestionIntent intent,
+			String providerAndModel) {
 		MessageDigest digest = sha256();
 		update(digest, analysisId.toString());
 		update(digest, normalise(message));
 		update(digest, indexVersion);
 		update(digest, intent.name());
+		update(digest, providerAndModel);
 		for (ChatTurn turn : history) {
 			update(digest, turn.role().name());
 			update(digest, turn.content());
 		}
 		return HexFormat.of().formatHex(digest.digest());
+	}
+
+	static String key(UUID analysisId, String message, List<ChatTurn> history, String indexVersion, QuestionIntent intent) {
+		return key(analysisId, message, history, indexVersion, intent, "");
 	}
 
 	static String key(UUID analysisId, String message, List<ChatTurn> history, String indexVersion) {

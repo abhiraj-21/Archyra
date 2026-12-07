@@ -21,8 +21,8 @@ import lombok.Getter;
 import lombok.NoArgsConstructor;
 
 /**
- * How much of one {@link UsageType} a user has consumed ({@code user_usage} table): over their lifetime, or within one
- * weekly window for a weekly type. One row per user and type. Rows are created lazily by {@link UserUsageRepository#insertIfAbsent}, never by reading.
+ * How much of one {@link UsageType} a user has consumed over their lifetime ({@code user_usage} table). One row per user
+ * and type. Rows are created lazily by {@link UserUsageRepository#insertIfAbsent}, never by reading.
  *
  * <p>The unique constraint also serves as the index on {@code user_id}. Like the other features, the user is a plain
  * id with no foreign key.
@@ -50,9 +50,8 @@ public class UserUsage {
 	private int usedCount;
 
 	/**
-	 * The start of the weekly window {@code used_count} belongs to; only rows of a {@linkplain UsageType#weekly() weekly}
-	 * type have one (null for a lifetime type, and for a weekly row from before the allowance became weekly, which counts as
-	 * an old window and so as 0).
+	 * Unused since Ask AI stopped having a weekly allowance ("bring your own key"). The column is kept (no destructive
+	 * migration); old {@code AI_QUERY} rows still hold the window they counted in, nothing reads it.
 	 */
 	@Column(name = "window_start")
 	private Instant windowStart;
@@ -68,21 +67,5 @@ public class UserUsage {
 	/** Only valid while the row is locked by {@link UserUsageRepository#findForUpdate}. */
 	void increment() {
 		usedCount++;
-	}
-
-	/**
-	 * Starts a new window if this row's one is missing or over: the count goes back to 0. Same lock rule as
-	 * {@link #increment()}. Never moves a window backwards.
-	 */
-	void rollOverTo(Instant currentWindowStart) {
-		if (isBefore(currentWindowStart)) {
-			usedCount = 0;
-			windowStart = currentWindowStart;
-		}
-	}
-
-	/** True when this row's window is missing or ended before {@code currentWindowStart}. */
-	boolean isBefore(Instant currentWindowStart) {
-		return windowStart == null || windowStart.isBefore(currentWindowStart);
 	}
 }

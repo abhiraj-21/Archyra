@@ -2,7 +2,6 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { changePassword } from '@/api/endpoints/auth';
 import { confirmAccountDeletion, deleteAccount, getUsage, requestAccountDeletion, updateMe } from '@/api/endpoints/users';
 import { queryKeys } from '@/api/queryKeys';
-import { useRefetchWhenDue } from './useRefetchWhenDue';
 import { useSession } from './sessionContext';
 
 export function useUsage() {
@@ -10,22 +9,10 @@ export function useUsage() {
   return useQuery({ queryKey: queryKeys.usage, queryFn: ({ signal }) => getUsage(signal), enabled: status === 'authenticated' });
 }
 
-/** The REPOSITORY_ANALYSIS entry of /usage, the only one consumed today. */
+/** The REPOSITORY_ANALYSIS entry of /usage, the only counted usage (Ask AI uses the user's own provider key). */
 export function useAnalysisUsage() {
   const usage = useUsage();
   const entry = usage.data?.usage.find((u) => u.usageType === 'REPOSITORY_ANALYSIS');
-  return { ...usage, entry, plan: usage.data?.plan };
-}
-
-/**
- * The AI_QUERY entry of /usage: FREE has a weekly limit, PREMIUM has null. The entry says when the week turns (`resetsAt`), so this
- * hook fetches `/usage` again once that moment has passed (one timer, and again on focus), and the remaining count and the composer
- * unlock without a reload.
- */
-export function useAiUsage() {
-  const usage = useUsage();
-  const entry = usage.data?.usage.find((u) => u.usageType === 'AI_QUERY');
-  useRefetchWhenDue(entry?.resetsAt, usage.dataUpdatedAt, usage.refetch);
   return { ...usage, entry, plan: usage.data?.plan };
 }
 

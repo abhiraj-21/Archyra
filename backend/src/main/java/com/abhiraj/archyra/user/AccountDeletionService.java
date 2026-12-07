@@ -9,6 +9,7 @@ import org.springframework.security.authentication.AuthenticationCredentialsNotF
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.abhiraj.archyra.ai.key.AiKeyService;
 import com.abhiraj.archyra.analysis.AnalysisPurgeService;
 import com.abhiraj.archyra.auth.AccountDataPurger;
 import com.abhiraj.archyra.common.AccountDisabledException;
@@ -34,7 +35,8 @@ import lombok.extern.slf4j.Slf4j;
  *     before, so nothing below can change it;</li>
  * <li>remove every analysis through {@link AnalysisPurgeService}, which never refunds a credit and, because the
  *     graph is in Neo4j (outside this transaction), records the ids and drops the graphs after the commit;</li>
- * <li>delete the refresh, one-time and link-intent tokens, the linked identities, the counters and the user.</li>
+ * <li>delete the refresh, one-time and link-intent tokens, the encrypted AI provider key, the linked identities, the counters
+ * and the user.</li>
  * </ol>
  * After the commit ({@link #afterDeletion}, called by the caller outside any transaction): the account's access token
  * stops working, the graphs are dropped, an audit line (user id, no email) is written, an {@code AccountDeleted} event lets
@@ -62,6 +64,7 @@ public class AccountDeletionService {
 	private final UsageService usage;
 	private final AnalysisPurgeService analyses;
 	private final AccountDataPurger tokens;
+	private final AiKeyService aiKeys;
 	private final EmailService emailService;
 	private final RevokedSubjects revokedSubjects;
 	private final SecurityAuditLogger audit;
@@ -98,6 +101,7 @@ public class AccountDeletionService {
 
 		List<UUID> analysisIds = analyses.purgeAllOf(userId);
 		tokens.deleteAllOf(userId);
+		aiKeys.deleteAllOf(userId); // the user's encrypted AI provider key
 		identities.deleteAll(linked);
 		ledger.deleteCountersOf(userId);
 		users.delete(user);

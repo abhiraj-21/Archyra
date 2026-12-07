@@ -80,8 +80,8 @@ export interface AskVariables {
 }
 
 /**
- * Asks one question. The mutation stays pending until the conversation's messages and the usage are refreshed, so the
- * thread never flickers between the optimistic turn and the stored one. Failures leave everything untouched: the caller
+ * Asks one question. The mutation stays pending until the conversation's messages are refreshed, so the thread never
+ * flickers between the optimistic turn and the stored one. Failures leave everything untouched: the caller
  * keeps the typed text.
  */
 export function useAskQuestion(analysisId: string) {
@@ -96,12 +96,9 @@ export function useAskQuestion(analysisId: string) {
           staleTime: 0,
         }),
         queryClient.invalidateQueries({ queryKey: queryKeys.conversations(analysisId) }),
-        queryClient.invalidateQueries({ queryKey: queryKeys.usage }),
+        // the key's "last used" moved
+        queryClient.invalidateQueries({ queryKey: queryKeys.aiKey }),
       ]);
-    },
-    onError: () => {
-      // A refused question may have changed what the screen should show (index state, quota, a deleted conversation).
-      void queryClient.invalidateQueries({ queryKey: queryKeys.usage });
     },
   });
 }

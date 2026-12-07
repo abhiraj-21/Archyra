@@ -17,14 +17,14 @@ import { canConfirmDeletion, DELETE_WORD } from './deleteGate';
 export function DeletionConsequences() {
   return (
     <ul className="grid list-disc gap-2xs pl-md text-sm text-ink-2">
-      <li>Your analyses, their graphs and your Ask AI conversations are deleted permanently.</li>
+      <li>Your analyses, their graphs, your Ask AI conversations and your saved AI provider key are deleted permanently.</li>
       <li>
-        <strong className="font-medium text-ink">Your usage is not reset.</strong> Creating a new account later keeps the analyses and
-        questions you already used.
+        <strong className="font-medium text-ink">Your usage is not reset.</strong> Creating a new account later keeps the analyses you
+        already used.
       </li>
       <li>Paid plans are not carried over: a new account starts on the free plan.</li>
       <li>
-        To make that possible Archyra keeps the number of analyses and questions you used and the links of the repositories you had
+        To make that possible Archyra keeps the number of analyses you used and the links of the repositories you had
         analysed, under a one-way hash of your email and linked sign-in methods. If you come back, those repositories return as
         &ldquo;Not analysed&rdquo; entries that you can analyse or delete. No code, graph or conversation is kept, and no name or
         email address.
@@ -55,7 +55,7 @@ export function DeleteAccount() {
   return (
     <div className="grid max-w-[34rem] gap-sm">
       <p className="text-sm text-ink-2">
-        Permanently delete your account and everything you analysed. Your used analyses and questions are still counted if you sign up again.
+        Permanently delete your account and everything you analysed. Your used analyses are still counted if you sign up again.
       </p>
       <div>
         <Button variant="danger" icon={<Trash2 size={16} aria-hidden="true" />} onClick={() => setOpen(true)}>

@@ -9,7 +9,7 @@ import { useDocumentTitle } from '@/components/ui/useDocumentTitle';
 import { useSession } from '@/hooks/sessionContext';
 import { useUpdateName } from '@/hooks/useAccount';
 import { describeError } from '@/lib/errorCopy';
-import { AiUsageMeter } from '@/features/usage/AiUsageMeter';
+import { AiKeyManager } from '@/features/ai-key/AiKeyManager';
 import { UsageMeter } from '@/features/usage/UsageMeter';
 import { nameError } from '@/features/auth/validation';
 import { Appearance } from './Appearance';
@@ -45,7 +45,7 @@ export default function SettingsPage() {
     <div className="mx-auto grid w-full max-w-[56rem] px-md py-lg sm:px-lg lg:py-xl">
       <header className="grid gap-2xs pb-lg">
         <h1 className="text-2xl">Settings</h1>
-        <p className="text-muted">Your account, plan, sign-in methods and password.</p>
+        <p className="text-muted">Your account, plan, AI provider key, sign-in methods and password.</p>
       </header>
 
       <Section title="Profile">
@@ -101,8 +101,11 @@ export default function SettingsPage() {
         ) : null}
         <div className="grid max-w-[24rem] gap-md">
           <UsageMeter />
-          <AiUsageMeter />
         </div>
+      </Section>
+
+      <Section title="AI provider key" id="ai-key">
+        <AiKeyManager variant="settings" />
       </Section>
 
       <Section title="Subscription" id="subscription">

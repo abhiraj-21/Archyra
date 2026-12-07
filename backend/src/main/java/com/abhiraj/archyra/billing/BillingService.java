@@ -85,8 +85,8 @@ public class BillingService {
 		List<BillingDtos.Price> prices = List.of(BillingPeriod.values()).stream().map(period -> new BillingDtos.Price(period.name(),
 				properties.pricePaise(period), display(properties.pricePaise(period)), properties.razorpay().planId(period) != null)).toList();
 		return new BillingDtos.PlansResponse(properties.enabled(), properties.enabled() ? properties.razorpay().keyId().strip() : null,
-				currency(), prices, new BillingDtos.Limits(usage.freeLimit(UsageType.REPOSITORY_ANALYSIS), usage.freeLimit(UsageType.AI_QUERY)),
-				new BillingDtos.Limits(null, null), security.rateLimit().aiChatPerUserPerMinute(), properties.keepRepositories(),
+				currency(), prices, new BillingDtos.Limits(usage.freeLimit(UsageType.REPOSITORY_ANALYSIS)),
+				new BillingDtos.Limits(null), security.rateLimit().aiChatPerUserPerMinute(), properties.keepRepositories(),
 				properties.graceDays(), properties.reminderDays());
 	}
 

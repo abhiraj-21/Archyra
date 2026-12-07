@@ -41,6 +41,7 @@ import lombok.RequiredArgsConstructor;
  * /api/v1/billing/webhook  public: Razorpay calls it, its signature is checked first (billing/BillingWebhookController); CSRF-exempt
  * /error               public
  * /api/v1/users/me/delete, /delete-request, /delete-confirm   authenticated, then the password or the emailed token (auth/)
+ * /api/v1/ai/**        authenticated; the key service re-checks enabled and verified in the database (ai/key)
  * /api/v1/**           authenticated (ownership and premium checks happen in the services)
  * anything else        denied
  * </pre>

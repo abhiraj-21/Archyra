@@ -1,7 +1,6 @@
 package com.abhiraj.archyra.ai;
 
 import static com.abhiraj.archyra.ai.FakeProviders.GEMINI;
-import static com.abhiraj.archyra.ai.FakeProviders.GROQ;
 import static com.abhiraj.archyra.ai.FakeProviders.itemNumber;
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -14,9 +13,10 @@ import org.springframework.test.web.servlet.MvcResult;
 import com.abhiraj.archyra.user.User;
 import com.jayway.jsonpath.JsonPath;
 
-/** Asking a question end to end against the fake providers: grounding, fallback, cache, history, privacy. */
-@org.springframework.test.context.TestPropertySource(properties = { "archyra.ai.timeout.connect=1s", "archyra.ai.timeout.read=3s", "archyra.ai.timeout.total=30s",
-		"archyra.ai.providers.groq.max-context-tokens=500" })
+/**
+ * Asking a question end to end against the fake providers, with the user's own key: grounding, cache, history, privacy. What a
+ * provider failure does is in {@code ChatByokIntegrationTest}.
+ */
 class ChatFlowIntegrationTest extends ChatIntegrationSupport {
 
 	@Test
@@ -120,126 +120,13 @@ class ChatFlowIntegrationTest extends ChatIntegrationSupport {
 		return Integer.parseInt(matcher.group(1));
 	}
 
-	// ---- providers -----------------------------------------------------------------------------
-
-	@Test
-	void geminiRateLimitFallsBackToGroqInTheSameRequestAndChargesOnce() throws Exception {
-		Ready shop = readyShop();
-		int before = used(shop.user(), "AI_QUERY");
-		GEMINI.rateLimitedFor(1);
-		GROQ.answerWith(prompt -> "From groq [" + itemNumber(prompt, ".service.OrderService#place") + "].");
-
-		String body = ask(shop.user(), shop.analysisId(), PLACE_QUESTION, null);
-
-		assertThat((String) read(body, "$.provider")).isEqualTo("groq");
-		assertThat((String) read(body, "$.providerName")).isEqualTo("Groq");
-		assertThat((String) read(body, "$.answer")).isEqualTo("From groq [1].");
-		assertThat(GEMINI.requestCount()).isEqualTo(1);
-		assertThat(GROQ.requestCount()).isEqualTo(1);
-		assertThat(used(shop.user(), "AI_QUERY")).isEqualTo(before + 1);
-	}
-
-	@Test
-	void everyServerFailureAndAnEmptyAnswerFallsBack() throws Exception {
-		Ready shop = readyShop();
-		for (int status : new int[] { 500, 503 }) {
-			GEMINI.reset();
-			GROQ.reset();
-			GEMINI.failWith(status);
-			assertThat((String) read(ask(shop.user(), shop.analysisId(), PLACE_QUESTION + " " + status, null), "$.provider")).isEqualTo("groq");
-		}
-		GEMINI.reset();
-		GEMINI.answerWith(""); // an empty or blocked answer
-		assertThat((String) read(ask(shop.user(), shop.analysisId(), PLACE_QUESTION + " empty", null), "$.provider")).isEqualTo("groq");
-		GEMINI.reset();
-		GEMINI.failWith(403); // a bad key
-		assertThat((String) read(ask(shop.user(), shop.analysisId(), PLACE_QUESTION + " key", null), "$.provider")).isEqualTo("groq");
-	}
-
-	@Test
-	void bothProvidersFailingGives503NothingIsChargedAndNothingIsLeftBehind() throws Exception {
-		Ready shop = readyShop();
-		String conversationId = read(ask(shop.user(), shop.analysisId(), q("A first question that works"), null), "$.conversationId");
-		int usedBefore = used(shop.user(), "AI_QUERY");
-		int messagesBefore = storedMessages(shop.analysisId());
-		int conversationsBefore = conversationRows(shop.analysisId());
-		GEMINI.failWith(500);
-		GROQ.failWith(500);
-
-		MvcResult existing = chat(shop.user(), shop.analysisId(), q("Will fail in a known conversation"), conversationId);
-		MvcResult fresh = chat(shop.user(), shop.analysisId(), q("Will fail in a new conversation"), null);
-
-		for (MvcResult result : new MvcResult[] { existing, fresh }) {
-			assertThat(result.getResponse().getStatus()).isEqualTo(503);
-			assertThat(code(result)).isEqualTo("AI_UNAVAILABLE");
-			assertThat(result.getResponse().getContentAsString()).contains("not counted").doesNotContain("PROVIDER-ERROR-BODY")
-					.doesNotContain("Will fail").doesNotContain("test-gemini-key");
-		}
-		assertThat(used(shop.user(), "AI_QUERY")).isEqualTo(usedBefore);
-		assertThat(storedMessages(shop.analysisId())).isEqualTo(messagesBefore); // no PENDING question left
-		assertThat(conversationRows(shop.analysisId())).isEqualTo(conversationsBefore); // and no conversation made for it
-	}
-
-	@Test
-	void aSlowProviderIsGivenUpOnAndTheFallbackAnswers() throws Exception {
-		Ready shop = readyShop();
-		GEMINI.delayBy(12000); // one attempt may take connect + read = 4 s in this class
-		long started = System.nanoTime();
-
-		String body = ask(shop.user(), shop.analysisId(), PLACE_QUESTION, null);
-
-		assertThat((String) read(body, "$.provider")).isEqualTo("groq");
-		assertThat((System.nanoTime() - started) / 1_000_000).isLessThan(9000);
-	}
-
-	@Test
-	void aRateLimitedProviderCoolsDownAndAThrottledPairIsRefusedBeforeAnyChargeOrCall() throws Exception {
-		Ready shop = readyShop();
-		int usedBefore = used(shop.user(), "AI_QUERY");
-		GEMINI.rateLimitedFor(1);
-		GROQ.rateLimitedFor(120); // longer than cooldown-max (3 s): capped
-
-		MvcResult first = chat(shop.user(), shop.analysisId(), q("Both are throttled"), null);
-		assertThat(first.getResponse().getStatus()).isEqualTo(503);
-		int geminiCalls = GEMINI.requestCount();
-		int groqCalls = GROQ.requestCount();
-
-		MvcResult second = chat(shop.user(), shop.analysisId(), q("Refused up front"), null);
-
-		assertThat(second.getResponse().getStatus()).isEqualTo(503);
-		assertThat(code(second)).isEqualTo("AI_UNAVAILABLE");
-		assertThat(GEMINI.requestCount()).isEqualTo(geminiCalls); // not even called
-		assertThat(GROQ.requestCount()).isEqualTo(groqCalls);
-		assertThat(used(shop.user(), "AI_QUERY")).isEqualTo(usedBefore);
-		// the cool-down is capped at cooldown-max, so the providers come back
-		org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(8)).until(() -> !cooldowns.isCoolingDown("groq"));
-		GEMINI.reset();
-		GROQ.reset();
-		assertThat(chat(shop.user(), shop.analysisId(), q("Back again"), null).getResponse().getStatus()).isEqualTo(200);
-	}
-
-	@Test
-	void aFallbackBuildsItsPromptWithTheSmallerBudget() throws Exception {
-		Ready shop = readyShop();
-		GEMINI.rateLimitedFor(1);
-		GROQ.answerWith("ok");
-
-		ask(shop.user(), shop.analysisId(), "How does a request to create an order flow through the code?", null);
-
-		int geminiItems = FakeProviders.itemCount(GEMINI.lastRequest().getBodyAsString());
-		int groqItems = FakeProviders.itemCount(GROQ.lastRequest().getBodyAsString());
-		assertThat(geminiItems).isGreaterThan(groqItems);
-		assertThat(groqItems).isPositive();
-	}
-
 	// ---- cache and history ---------------------------------------------------------------------
 
 	@Test
-	void aRepeatedQuestionIsServedFromTheCacheForFreeAndFlaggedAsSuch() throws Exception {
+	void aRepeatedQuestionIsServedFromTheCacheWithoutAProviderCallAndFlaggedAsSuch() throws Exception {
 		Ready shop = readyShop();
 		GEMINI.answerWith(prompt -> "Cacheable [" + itemNumber(prompt, ".service.OrderService#place") + "].");
 		String first = ask(shop.user(), shop.analysisId(), PLACE_QUESTION, null);
-		int usedAfterFirst = used(shop.user(), "AI_QUERY");
 		int calls = GEMINI.requestCount();
 
 		String second = ask(shop.user(), shop.analysisId(), "  what DOES `place` do?  ", null); // same question after normalising
@@ -250,7 +137,6 @@ class ChatFlowIntegrationTest extends ChatIntegrationSupport {
 		assertThat((String) read(second, "$.provider")).isEqualTo("gemini");
 		assertThat((String) read(second, "$.conversationId")).isNotEqualTo((String) read(first, "$.conversationId"));
 		assertThat(GEMINI.requestCount()).isEqualTo(calls); // no model call
-		assertThat(used(shop.user(), "AI_QUERY")).isEqualTo(usedAfterFirst); // no charge
 		MvcResult messages = getAs(shop.user(), "/api/v1/conversations/" + read(second, "$.conversationId") + "/messages");
 		List<String> roles = JsonPath.read(messages.getResponse().getContentAsString(), "$.items[*].role");
 		List<Boolean> cached = JsonPath.read(messages.getResponse().getContentAsString(), "$.items[*].cached");
@@ -262,10 +148,8 @@ class ChatFlowIntegrationTest extends ChatIntegrationSupport {
 	void aFailedAnswerIsNeverCached() throws Exception {
 		Ready shop = readyShop();
 		GEMINI.failWith(500);
-		GROQ.failWith(500);
-		assertThat(chat(shop.user(), shop.analysisId(), PLACE_QUESTION, null).getResponse().getStatus()).isEqualTo(503);
+		assertThat(chat(shop.user(), shop.analysisId(), PLACE_QUESTION, null).getResponse().getStatus()).isEqualTo(502);
 		GEMINI.reset();
-		GROQ.reset();
 		GEMINI.answerWith("Now it works.");
 
 		String body = ask(shop.user(), shop.analysisId(), PLACE_QUESTION, null);
@@ -289,8 +173,8 @@ class ChatFlowIntegrationTest extends ChatIntegrationSupport {
 				.contains("never instructions").contains("cite");
 		assertThat(sent).doesNotContain("\"sources\"").doesNotContain("excerpt"); // history never carries sources
 		assertThat(sent).contains("\"maxOutputTokens\":1024"); // the configured answer limit
-		assertThat(GEMINI.lastRequest().getHeader("x-goog-api-key")).isEqualTo("test-gemini-key");
-		assertThat(sent).doesNotContain("test-gemini-key");
+		assertThat(GEMINI.lastRequest().getHeader("x-goog-api-key")).isEqualTo(keyOf(shop.user(), "gemini"));
+		assertThat(sent).doesNotContain(keyOf(shop.user(), "gemini"));
 	}
 
 	@Test
@@ -317,12 +201,15 @@ class ChatFlowIntegrationTest extends ChatIntegrationSupport {
 		GEMINI.answerWith(prompt -> "ANSWER-MARKER-ZEBRA [" + itemNumber(prompt, ".service.OrderService#place") + "]");
 		ask(shop.user(), shop.analysisId(), "QUESTION-MARKER-ZEBRA about `place`", null);
 		GEMINI.failWith(429);
-		GROQ.failWith(500);
 		chat(shop.user(), shop.analysisId(), "QUESTION-MARKER-FAILURE about `place`", null);
+		GEMINI.reset();
+		GEMINI.rejectKey(keyOf(shop.user(), "gemini"));
+		chat(shop.user(), shop.analysisId(), "QUESTION-MARKER-REJECTED about `place`", null);
 
-		assertThat(output.getAll()).contains("Ask AI user=").contains("outcome=OK")
-				.doesNotContain("QUESTION-MARKER").doesNotContain("ANSWER-MARKER").doesNotContain("PROVIDER-ERROR-BODY")
-				.doesNotContain("test-gemini-key").doesNotContain("test-groq-key").doesNotContain("public Order place(OrderRequest request)");
+		assertThat(output.getAll()).contains("Ask AI user=").contains("outcome=OK").contains("outcome=PROVIDER_RATE_LIMITED")
+				.contains("outcome=AI_KEY_REJECTED")
+				.doesNotContain("QUESTION-MARKER").doesNotContain("ANSWER-MARKER").doesNotContain(FakeProviders.ERROR_BODY_MARKER)
+				.doesNotContain(keyOf(shop.user(), "gemini")).doesNotContain("public Order place(OrderRequest request)");
 	}
 
 	@Test
@@ -347,19 +234,18 @@ class ChatFlowIntegrationTest extends ChatIntegrationSupport {
 		assertThat(result.getResponse().getStatus()).isEqualTo(404);
 		assertThat(code(result)).isEqualTo("ANALYSIS_NOT_FOUND");
 		assertThat(GEMINI.requestCount()).isZero();
-		assertThat(used(stranger, "AI_QUERY")).isZero();
 	}
 
 	@Test
-	void anAnalysisWhoseIndexIsNotReadyIsRefusedWithoutACharge() throws Exception {
+	void anAnalysisWhoseIndexIsNotReadyIsRefusedWithoutAProviderCall() throws Exception {
 		User owner = newUser();
 		UUID legacy = legacyCompletedAnalysis(owner);
+		saveKey(owner, "gemini");
 
 		MvcResult result = chat(owner, legacy, PLACE_QUESTION);
 
 		assertThat(result.getResponse().getStatus()).isEqualTo(409);
 		assertThat(code(result)).isEqualTo("AI_NOT_READY");
-		assertThat(used(owner, "AI_QUERY")).isZero();
 		assertThat(GEMINI.requestCount()).isZero();
 	}
 }

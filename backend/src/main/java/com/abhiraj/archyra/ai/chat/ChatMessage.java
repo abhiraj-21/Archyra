@@ -18,8 +18,9 @@ import lombok.Getter;
 import lombok.NoArgsConstructor;
 
 /**
- * One message of a conversation ({@code chat_messages}). {@code @DynamicUpdate}: the quota flags of a user message must
- * never be overwritten by a stale full-row save; the refund has its own guarded UPDATE.
+ * One message of a conversation ({@code chat_messages}). {@code @DynamicUpdate}: status changes are guarded UPDATEs and a
+ * stale full-row save must never overwrite them. The quota columns are from the weekly allowance that "bring your own
+ * key" removed: kept (no destructive migration), always written as false/null, read by nothing.
  */
 @Entity
 @DynamicUpdate
@@ -58,33 +59,28 @@ class ChatMessage {
 	@Column(length = 10)
 	private MessageStatus status;
 
+	/** Legacy (weekly allowance), always false now. */
 	@Column(name = "quota_charged", nullable = false, updatable = false, columnDefinition = "boolean not null default false")
 	private boolean quotaCharged;
 
-	/**
-	 * The weekly window the charged unit belongs to (what {@code UsageService.charge} returned), so a refund after the
-	 * reset is known to be a no-op. Null for an uncharged message and for one charged before the allowance became weekly.
-	 */
+	/** Legacy (weekly allowance), always null now. */
 	@Column(name = "quota_window_start", updatable = false)
 	private Instant quotaWindowStart;
 
-	/** Set by one guarded UPDATE, which is what makes a refund happen only once. */
+	/** Legacy (weekly allowance), always false now. */
 	@Column(name = "quota_refunded", nullable = false, columnDefinition = "boolean not null default false")
 	private boolean quotaRefunded;
 
 	@Column(name = "created_at", nullable = false, updatable = false)
 	private Instant createdAt;
 
-	static ChatMessage user(UUID conversationId, String content, MessageStatus status, boolean quotaCharged, Instant quotaWindowStart,
-			Instant now) {
+	static ChatMessage user(UUID conversationId, String content, MessageStatus status, Instant now) {
 		ChatMessage message = new ChatMessage();
 		message.id = UUID.randomUUID();
 		message.conversationId = conversationId;
 		message.role = MessageRole.USER;
 		message.content = content;
 		message.status = status;
-		message.quotaCharged = quotaCharged;
-		message.quotaWindowStart = quotaWindowStart;
 		message.createdAt = now;
 		return message;
 	}

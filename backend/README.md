@@ -41,14 +41,9 @@ Everything is in `src/main/resources/application.properties`; secrets come from 
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | no | Creates the first administrator at startup if none exists. Remove `ADMIN_PASSWORD` afterwards |
 | `NATIVE_LIB_DIR` | no | Where the Tree-sitter libraries are (default `native`) |
 | `ANALYSIS_LIMIT` | yes | Lifetime allowance of repository analyses for FREE users (PREMIUM is never capped). Startup fails if missing or negative |
-| `AI_LIMIT` | no | Weekly allowance of Ask AI questions for FREE users, default `15`; it starts again every Monday 00:00 in `USAGE_RESET_ZONE` (PREMIUM is never capped). Startup fails if negative |
-| `USAGE_RESET_ZONE` | no | IANA time zone whose Monday midnight starts a new week of Ask AI questions, default `Asia/Kolkata`. An unknown zone fails startup |
-| `USAGE_LEDGER_SECRET` | yes | HMAC key of the usage ledger: when an account is deleted only keyed hashes of its email and linked identities are kept, with the counts used, so deleting and registering again does not reset the free allowances. At least 32 bytes of random text (`openssl rand -base64 48`); startup fails if missing or weak. Keep it stable (changing it makes existing entries unmatchable) and never commit it |
-| `GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID`, `ZAI_API_KEY`, `COHERE_API_KEY`, `LLM7_API_KEY` | no | Ask AI providers (see *Ask AI* below). Chat needs at least one provider in the chain; indexing needs none. A provider without a key is simply not used, and missing keys never fail startup |
-| `OVH_ENABLED` | no | OVHcloud AI Endpoints needs no key (it is used anonymously) and is on by default; `false` leaves it out |
-| `NVIDIA_NIM_ENABLED`, `KILO_ENABLED`, `GONKA_ENABLED` (+ `*_API_KEY`) | no | Opt-in providers, off unless `true` (see *Ask AI*) |
-| `AI_PROVIDER_ORDER` | no | Comma-separated provider ids, the order they are tried in. Default `gemini,groq,openrouter,cloudflare,zai,cohere,ovh,llm7` |
-| `<PROVIDER>_MODEL`, `<PROVIDER>_BASE_URL`, `GROQ_REASONING_EFFORT` | no | Model id and endpoint of a provider (`GEMINI_MODEL`, `OPENROUTER_MODEL`, ...). Defaults, and every local limit, are in `application.properties`. A base URL is what the tests point at a fake server. OpenRouter's model must end in `:free` |
+| `USAGE_LEDGER_SECRET` | yes | HMAC key of the usage ledger: when an account is deleted only keyed hashes of its email and linked identities are kept, with the counts used, so deleting and registering again does not reset the free analysis allowance. At least 32 bytes of random text (`openssl rand -base64 48`); startup fails if missing or weak. Keep it stable (changing it makes existing entries unmatchable) and never commit it |
+| `AI_KEY_ENCRYPTION_SECRET` | yes | Master secret of the users' own LLM API keys (AES-256-GCM at rest): base64 of exactly 32 random bytes, `openssl rand -base64 32`. Startup fails if missing, not base64, not 32 bytes or obviously weak. Keep it stable (see *Ask AI* → Key encryption for rotation) and never commit it. **No LLM key is configured on the server**: every user brings their own |
+| `AI_KEY_ENCRYPTION_KEY_VERSION` | no | The version of `AI_KEY_ENCRYPTION_SECRET` stored with every key it encrypts, default `1`; raise it when you rotate the secret |
 | `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET` | no | Razorpay API keys (test or live). Without both, billing is off: the app starts, and billing endpoints other than the plans and the status answer `503 BILLING_UNAVAILABLE` (see *Payments*) |
 | `RAZORPAY_WEBHOOK_SECRET` | no | The secret of the Razorpay webhook; without it the webhook refuses every delivery |
 | `RAZORPAY_PLAN_MONTHLY`, `RAZORPAY_PLAN_YEARLY` | no | Ids of the Razorpay Plans for auto-renew; without them only one-time payments are offered |
@@ -83,44 +78,61 @@ hybrid retrieval (names looked up in the graph, nearest vectors, one hop of grap
 context items that the server maps back to verified graph nodes. Test code is not indexed. Analyses made before this feature are not
 indexed either: re-analyze them.
 
-**Providers.** A chain of free providers, tried in the order of `AI_PROVIDER_ORDER` (default below). A question goes to the first provider that is
-configured, not cooling down and within its own limits; on a 429, a 5xx, a timeout, an empty answer, a bad key or an unknown model it goes on to
-the next one, up to 4 providers per question. No key at all (and no anonymous provider) means chat answers `503 AI_UNAVAILABLE` without charging.
-Gemini has a dedicated client; every other provider speaks the OpenAI chat-completions protocol and is driven by a config block alone.
+**Bring your own key.** The server holds **no** LLM key and spends nothing on questions: each user pastes an API key for the provider they
+choose (the Ask AI tab or Settings → AI provider key), and their questions go to that provider with their key and use their own quota. No
+question is ever retried on another provider, and nothing is shared between users (one user's rate limit or refused key never affects
+another). Indexing, retrieval and embeddings are local and need no key. Without a key, chat answers `409 AI_KEY_REQUIRED` and nothing is sent.
 
-| Provider (id) | Where to get a key | Default model | Notes |
-| --- | --- | --- | --- |
-| Gemini (`gemini`) | https://aistudio.google.com/apikey | `gemini-3.6-flash` | Free limits are not published any more. Free-tier prompts may be used by Google; its terms require a paid service when the app is exposed to users in the EEA, Switzerland or the UK |
-| Groq (`groq`) | https://console.groq.com/keys | `openai/gpt-oss-120b` | 30 requests/min, 1,000/day, 8,000 tokens/min: hence a small context budget |
-| OpenRouter (`openrouter`) | https://openrouter.ai/keys | `google/gemma-4-31b-it:free` | **Only `:free` models: startup refuses anything else.** 20 requests/min, 50/day (1,000 after 10 credits were ever bought: raise `max-requests-per-day`). Free providers may log prompts for training |
-| Cloudflare Workers AI (`cloudflare`) | API token from https://dash.cloudflare.com/profile/api-tokens (Workers AI template) and your account id | `@cf/meta/llama-3.3-70b-instruct-fp8-fast` | 10,000 neurons/day, reset 00:00 UTC; over it the request fails, nothing is billed. Needs `CLOUDFLARE_ACCOUNT_ID` too |
-| Z AI (`zai`) | https://z.ai/manage-apikey/apikey-list | `glm-4.7-flash` | One concurrent request; thinking is switched off. International endpoint `api.z.ai` |
-| Cohere (`cohere`) | https://dashboard.cohere.com/api-keys (trial key) | `command-a-plus-05-2026` | **Trial keys are non-commercial use only**; 1,000 calls/month, 20/min. A warning is logged at startup |
-| OVHcloud AI Endpoints (`ovh`) | none: used anonymously | `Meta-Llama-3_3-70B-Instruct` | **No `Authorization` header is ever sent** (a key is ignored): keyed use is billed. 2 requests/min per IP and model. On by default; `OVH_ENABLED=false` removes it |
-| LLM7 (`llm7`) | https://token.llm7.io (the README of awesome-free-llm-apis) or https://dash.llm7.io (its docs) | `mistral-Nemo-Instruct-2407` | 100,000 tokens/24 h. Catalogue and free quota change without notice; no privacy statement found |
+| Provider (id) | Where a user gets a key | Default model | How the key is checked | Notes |
+| --- | --- | --- | --- | --- |
+| Anthropic (`anthropic`) | https://platform.claude.com/docs/en/get-api-key | `claude-haiku-5-5` | `GET /v1/models` | Messages API (`x-api-key`, `anthropic-version: 2026-10-21`), low effort, no sampling parameters. Paid |
+| Cohere (`cohere`) | https://dashboard.cohere.com/api-keys | `command-a-plus-05-2026` | one-line completion | OpenAI-compatibility endpoint. Trial keys are non-commercial use only |
+| Gemini (`gemini`) | https://aistudio.google.com/apikey | `gemini-3.6-flash` | `GET /v1beta/models` | Dedicated SDK adapter. Free tier; free-tier prompts may be used by Google |
+| Gonka (`gonka`) | https://gonkabroker.com | `zai-org/GLM-5.3-Flash` | one-line completion | The key needs SMS verification with a real phone number |
+| Groq (`groq`) | https://console.groq.com/keys | `openai/gpt-oss-120b` | `GET /models` | Free plan; small context budget (its per-minute token limit) |
+| Kilo (`kilo`) | https://app.kilo.ai | `kilo-auto/free` | one-line completion | Its free router may use providers that log prompts |
+| LLM7 (`llm7`) | https://token.llm7.io | `mistral-Nemo-Instruct-2407` | one-line completion | Small daily allowance; no privacy statement found |
+| NVIDIA NIM (`nvidia-nim`) | https://build.nvidia.com | `openai/gpt-oss-20b` | one-line completion | For prototyping; NVIDIA logs what is sent to hosted endpoints |
+| OpenAI (`openai`) | https://platform.openai.com/api-keys | `gpt-6-luna` | `GET /models` | Chat completions with `max_completion_tokens`, no temperature, `reasoning_effort=none`. Paid |
+| OpenRouter (`openrouter`) | https://openrouter.ai/keys | `google/gemma-4-31b-it:free` | `GET /key` | Default is a free model; a user who types a paid model pays for it with their credits |
+| Z AI (`zai`) | https://z.ai/manage-apikey/apikey-list | `glm-4.7-flash` | one-line completion | Free GLM Flash, one request at a time; thinking switched off |
 
-Opt-in providers: **off until `<ID>_ENABLED=true`**, with a startup warning, and appended after the listed ones. NVIDIA NIM (`nvidia-nim`, key from
-https://build.nvidia.com): hosted endpoints are for prototyping and log submitted data to improve NVIDIA products. Kilo (`kilo`, no key needed):
-its free router may use providers that log prompts. Gonka (`gonka`): the key needs SMS verification with a real, non-VoIP phone number.
-**Not implemented:** ModelScope and SiliconFlow (mainland-China real-name verification, cannot be tested from outside) and Aion Labs (a roleplay model).
+**Not offered:** Cloudflare Workers AI (its base URL needs the account id, not just a key) and OVHcloud AI Endpoints (anonymous, no key).
+A user may type another model (Advanced); it must match `[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,99}`. Base URLs come only from `application.properties`,
+never from a user. Model ids change often: change the block in `application.properties`, never Java code. **Adding a provider** that speaks the
+OpenAI protocol is one block `archyra.ai.providers.<id>.*` (`display-name`, `base-url`, `model`, `max-context-tokens`, `key-url` (https),
+`free-tier-note`, and `validation=completion` when its model list is public); `enabled=false` hides one. Startup refuses a broken block with a
+message naming the setting.
 
-Model ids and free-tier limits change often (the README of https://github.com/mnfst/awesome-free-llm-apis flags retired models itself): check the
-provider's docs and your account's limits page, and change the model (`<PROVIDER>_MODEL`) or the block in `application.properties`, never Java code.
-**Adding a provider** that speaks the OpenAI protocol is one block `archyra.ai.providers.<id>.*` (display name, base URL, key, model, context budget
-and the local limits) plus its id in `AI_PROVIDER_ORDER`. A local limit of `0` means none. The local limits (requests per minute, calls in flight,
-requests per UTC day and month) keep us from spending a free quota on calls that would be refused; the counters live in memory, so a restart resets
-them (the provider's own 429 is the backstop). A 429 cools a provider down (its `Retry-After`, else 30 s; repeated 429s double it, up to 1 h); a bad key
-or an unknown model cools it down for 30 min with an `ERROR` log. Administrators can see every provider's state at `GET /api/v1/admin/ai/providers`.
+**Saving a key** (`PUT /api/v1/ai/key`) makes one cheap real call to the provider (above) before anything is stored: a refused key is
+`400 INVALID_API_KEY`, a refused model `400 INVALID_MODEL`, no answer `502 PROVIDER_UNREACHABLE`, and nothing is saved in any of them. Saving and
+testing (`POST /ai/key/test`) are limited to 5 a minute per user **and** per IP, so the server cannot be used to try stolen keys. A key is never
+returned by any API (only the provider, its last four characters, the model, the status and times), never logged, and administrators see only
+counts per provider (`GET /api/v1/admin/ai/providers`). Deleting an account deletes the key.
 
-**Limits.** FREE users get `AI_LIMIT` questions (default 15) per week, resetting every Monday at 00:00 in `USAGE_RESET_ZONE` (default `Asia/Kolkata`; a failed answer never counts, a cached one is free; repository analyses stay a lifetime allowance), everyone gets 10 questions per
-minute (`app.security.rate-limit.ai-chat-per-user-per-minute`). A question that nothing in the repository relates to ("write me a poem") is stopped
-before it reaches a provider: `422 QUESTION_NOT_ANSWERABLE`, not counted, not stored (it still takes a token of the per-minute limit); a question that does
-reach a provider counts even if the answer is "I can't tell". `archyra.ai.retrieval.min-similarity` decides what "related" means and was calibrated with the
-real embedding model (numbers in `Architecture.md`): re-measure it if you change the model. "What is this project about?" is answered from the project's README
-and manifests (captured at analysis time) and a few facts about its languages, modules and classes. Tuning keys (`archyra.ai.*`) are in `application.properties`.
+**When the provider says no** (never retried elsewhere): a refused key (401/403) marks the key `INVALID` and answers `409 AI_KEY_REJECTED` until
+the user saves a new one; a rate limit is `429 PROVIDER_RATE_LIMITED` with the provider's `Retry-After`; an account out of credit or quota (402, or
+a 429 with a quota code) is `402 PROVIDER_QUOTA_EXHAUSTED`; a timeout, a 5xx or an unknown model is `502 PROVIDER_UNAVAILABLE`.
 
-**Privacy.** Questions and code excerpts are sent to the third-party providers of the chain. On their free tiers some of them log prompts or use
-them to improve their products (see the table). The chat UI says so next to the composer. Archyra only clones public GitHub repositories. Nothing sent or received is ever written to the logs, and API keys never are.
+**Key encryption.** AES-256-GCM with a random 12-byte IV per key and the user id and provider id as authenticated data (a copied ciphertext does
+not open for another user). The master secret is `AI_KEY_ENCRYPTION_SECRET`. To rotate it: set `archyra.ai.keys.retired-secrets.<old version>`
+(e.g. `ARCHYRA_AI_KEYS_RETIREDSECRETS_1`) to the old secret, put a new one in `AI_KEY_ENCRYPTION_SECRET` and raise `AI_KEY_ENCRYPTION_KEY_VERSION`;
+each key is re-encrypted with the new secret the next time it is used. Losing the secret makes every stored key unreadable: users see
+"Your API key was rejected" and paste it again.
+
+**Limits.** Ask AI has **no allowance** on any plan; everyone gets 10 questions per minute (`app.security.rate-limit.ai-chat-per-user-per-minute`).
+A question that nothing in the repository relates to ("write me a poem") is stopped before it reaches the provider: `422 QUESTION_NOT_ANSWERABLE`,
+nothing sent or stored (it still takes a token of the per-minute limit). `archyra.ai.retrieval.min-similarity` decides what "related" means and was
+calibrated with the real embedding model (numbers in `Architecture.md`): re-measure it if you change the model. "What is this project about?" is
+answered from the project's README and manifests (captured at analysis time) and a few facts about its languages, modules and classes. Tuning keys
+(`archyra.ai.*`) are in `application.properties`.
+
+**Running at no cost.** On a home server the only AI setting is `AI_KEY_ENCRYPTION_SECRET`: embeddings run in the JVM and every question is paid
+for by the asking user's own provider account (many providers above have a free tier).
+
+**Privacy.** Questions and code excerpts are sent to the provider the user chose, under that user's key and the provider's terms; some free tiers
+log prompts or use them to improve their products (the notes above; the UI shows them). Archyra only clones public GitHub repositories. Nothing
+sent or received is ever written to the logs, and API keys never are.
 
 **Embedding model.** `scripts/fetch-embedding-model.sh` downloads `all-MiniLM-L6-v2` (384 dimensions). Its size is fixed by the
 `code_chunks.embedding` column: startup fails if a configured model differs. (The `spring-ai-transformers` jar contains only a 133-byte
@@ -145,9 +157,9 @@ pointer instead of the model, so the download is always needed.)
 
 ## Deleting an account and the usage ledger
 
-A signed-in user can delete their account from Settings (`POST /api/v1/users/me/delete` with the password, or `delete-request` then `delete-confirm` with an emailed link for accounts that only use Google or GitHub). Everything the person owns is removed: the account, sessions, linked sign-in methods, every analysis with its graph, Ask AI index and conversations.
+A signed-in user can delete their account from Settings (`POST /api/v1/users/me/delete` with the password, or `delete-request` then `delete-confirm` with an emailed link for accounts that only use Google or GitHub). Everything the person owns is removed: the account, sessions, linked sign-in methods, the encrypted AI provider key, every analysis with its graph, Ask AI index and conversations. (Ask AI questions are not counted, so the ledger keeps analyses only; old Ask AI rows from before "bring your own key" restore nothing.)
 
-**What stays.** So that deleting and registering again does not reset the free allowances, the number of analyses and Ask AI questions already used is kept in a **usage ledger** (`usage_ledger`), indefinitely, for abuse prevention, together with **the link of each repository that still holds a credit** (`usage_ledger_repository`: only the canonical repository URL and when it was analysed; no code, graph, chunks, answers, conversations, email or user id). Both are stored under **keyed hashes** (HMAC-SHA256) of the normalised email and of each linked Google/GitHub identity and cannot be matched to a person without `USAGE_LEDGER_SECRET`. When the same email (a `+tag` variant, or for Gmail also a dotted variant) or the same Google/GitHub identity returns, whether by registering, signing in for the first time or linking the identity to another account, the counts are restored (counts only go up) and the repositories come back as **"Not analysed" entries**, silently: the person can *Analyse* one (it uses the credit already spent and charges nothing more) or *Delete* it (a free user gets that credit back). A returning user is always on the FREE plan: Premium is not carried over. Deleting an account **overwrites** what its keys remember with its current state (so deleting an entry first and the account later leaves the lower count and the matching entries). Ledger rows written before the entries existed restore counts only. This is disclosed in the delete dialog and in the emails of the deletion.
+**What stays.** So that deleting and registering again does not reset the free analysis allowance, the number of analyses already used is kept in a **usage ledger** (`usage_ledger`), indefinitely, for abuse prevention, together with **the link of each repository that still holds a credit** (`usage_ledger_repository`: only the canonical repository URL and when it was analysed; no code, graph, chunks, answers, conversations, email or user id). Both are stored under **keyed hashes** (HMAC-SHA256) of the normalised email and of each linked Google/GitHub identity and cannot be matched to a person without `USAGE_LEDGER_SECRET`. When the same email (a `+tag` variant, or for Gmail also a dotted variant) or the same Google/GitHub identity returns, whether by registering, signing in for the first time or linking the identity to another account, the counts are restored (counts only go up) and the repositories come back as **"Not analysed" entries**, silently: the person can *Analyse* one (it uses the credit already spent and charges nothing more) or *Delete* it (a free user gets that credit back). A returning user is always on the FREE plan: Premium is not carried over. Deleting an account **overwrites** what its keys remember with its current state (so deleting an entry first and the account later leaves the lower count and the matching entries). Ledger rows written before the entries existed restore counts only. This is disclosed in the delete dialog and in the emails of the deletion.
 
 **Upgrading a database.** Hibernate's `ddl-auto=update` creates the new `usage_ledger_repository` table but never relaxes the `CHECK` it created on `analyses.status`; the application widens it at startup (`AnalysisSchemaUpgrade`, idempotent) so the new `NOT_ANALYZED` status can be stored.
 
@@ -233,8 +245,7 @@ With test keys, a tunnel to the webhook and the frontend on `http://localhost:51
 `ARCHYRA_NETWORK_TESTS=true ./mvnw test -Dtest='GitClonerTest,RealRepositoryAnalysisTest'`.
 
 The Ask AI tests use the pgvector image (`pgvector/pgvector:pg17`) and the real embedding model; the first run downloads the model (about 90 MB)
-into `models/`. The chat tests use WireMock as the fake provider servers (Gemini, Groq, OpenRouter, Z AI, ...). Every Spring context holds a PostgreSQL and a Neo4j
-container, so on a small Docker VM (8 GB) the AI test classes close their context when they finish, Spring's test context cache is bounded (`src/test/resources/spring.properties`) and Neo4j's memory is capped; if classes fail with "connection refused" the VM probably ran out of memory (`docker events --filter event=oom`). Opt-in smoke test against the real
-providers (one trivial question per provider whose key is set, skipped silently for the others, plus one real grounded question; it spends a
-request or two of each free tier): `ARCHYRA_AI_LIVE_TESTS=true ./mvnw test -Dtest=AiLiveSmokeTest`. Providers that need `<ID>_ENABLED=true` (OVH is on by default) are
-asked only when switched on.
+into `models/`. The chat tests use WireMock as the fake provider servers (one per configured provider, in the Gemini, OpenAI-compatible and Anthropic wire formats); each test user saves their own key through the real `PUT /ai/key`. Every Spring context holds a PostgreSQL and a Neo4j
+container, so on a small Docker VM (8 GB) the AI test classes close their context when they finish, Spring's test context cache is bounded (`src/test/resources/spring.properties`) and Neo4j's memory is capped; if classes fail with "connection refused" the VM probably ran out of memory (`docker events --filter event=oom`). Opt-in smoke test against one real
+provider with a real key (the key check and one real grounded question; it spends a little of that account's quota; the key is never
+printed): `ARCHYRA_AI_LIVE_TESTS=true ARCHYRA_AI_LIVE_PROVIDER=anthropic ARCHYRA_AI_LIVE_KEY=... ./mvnw test -Dtest=AiLiveSmokeTest`.

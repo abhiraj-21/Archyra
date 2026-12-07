@@ -3,20 +3,23 @@ package com.abhiraj.archyra.ai.llm;
 import java.time.Duration;
 
 /**
- * A provider call that did not give an answer. Every kind makes the gateway try the next provider. The message is fixed
- * text: it never carries a provider's response body, the prompt or a key.
+ * A provider call that did not give an answer. With "bring your own key" nothing is retried on another provider: the kind
+ * decides what the user is told. The message is fixed text: it never carries a provider's response body, the prompt or a
+ * key, and the cause (which can carry a body) is never logged or returned.
  */
 public class ProviderException extends RuntimeException {
 
 	public enum Kind {
-		/** 429. The provider is put in cool-down. */
+		/** 401 or 403: the user's key was refused. The key is marked INVALID. */
+		AUTH,
+		/** 429 that is a rate limit. Carries the provider's {@code Retry-After} when it sent one. */
 		RATE_LIMITED,
-		/** 5xx or no connection. */
+		/** 402, or a 429 whose error code says the account is out of credit or quota. */
+		QUOTA,
+		/** 5xx, 529 or no connection. */
 		UNAVAILABLE,
 		TIMEOUT,
-		/** 401, 402 or 403: the key is wrong, revoked or the account cannot pay. Logged loudly, long cool-down. */
-		BAD_KEY,
-		/** 404: the model (or the endpoint) does not exist. Logged loudly, long cool-down. */
+		/** 404: the model (or the endpoint) does not exist, usually a model the user typed. */
 		NOT_FOUND,
 		/** No text came back (blocked, or the whole output went into thinking). */
 		EMPTY,

@@ -70,12 +70,12 @@ class UsageLimitIntegrationTest extends UsageIntegrationSupport {
 	}
 
 	@Test
-	void everyUsageTypeIsListed() throws Exception {
+	void everyMeteredUsageTypeIsListedAndAskAiIsNot() throws Exception {
 		String json = body(usage(freeUser()));
 
-		assertThat((Integer) JsonPath.read(json, "$.usage.length()")).isEqualTo(UsageType.values().length);
-		assertThat((String) JsonPath.read(json, "$.usage[1].usageType")).isEqualTo("AI_QUERY");
-		assertThat((Integer) JsonPath.read(json, "$.usage[1].used")).isZero();
+		assertThat((Integer) JsonPath.read(json, "$.usage.length()")).isEqualTo(UsageType.meteredTypes().size());
+		assertThat((String) JsonPath.read(json, "$.usage[0].usageType")).isEqualTo("REPOSITORY_ANALYSIS");
+		assertThat(json).doesNotContain("AI_QUERY").doesNotContain("resetsAt");
 	}
 
 	@Test

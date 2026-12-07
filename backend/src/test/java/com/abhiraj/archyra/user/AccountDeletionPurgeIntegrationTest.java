@@ -21,9 +21,10 @@ import com.abhiraj.archyra.usage.UsageLedgerService;
 
 /**
  * The deletion with real data: the real pipeline, a Neo4j graph, Ask AI chunks and conversations. Everything of the
- * account goes, and no analysis ever gives its credit back, so the ledger holds exactly what was consumed.
+ * account goes (its AI provider key included), and no analysis ever gives its credit back, so the ledger holds exactly what
+ * was consumed. Ask AI questions are not counted at all.
  */
-@TestPropertySource(properties = { "archyra.usage.free-tier.repository-analysis-limit=2", "archyra.usage.free-tier.ai-query-limit=3" })
+@TestPropertySource(properties = "archyra.usage.free-tier.repository-analysis-limit=2")
 class AccountDeletionPurgeIntegrationTest extends ChatIntegrationSupport {
 
 	private static final String PASSWORD = "irrelevant"; // what AiIntegrationSupport.newUser hashes
@@ -38,6 +39,12 @@ class AccountDeletionPurgeIntegrationTest extends ChatIntegrationSupport {
 	private long graphNodes(UUID analysisId) {
 		return neo4j.query("MATCH (n {analysisId: $id}) RETURN count(n) AS c").bind(analysisId.toString()).to("id")
 				.fetchAs(Long.class).mappedBy((type, record) -> record.get("c").asLong()).one().orElse(0L);
+	}
+
+	private int used(User user, String usageType) throws Exception {
+		List<Integer> used = com.jayway.jsonpath.JsonPath.read(getAs(user, "/api/v1/usage").getResponse().getContentAsString(),
+				"$.usage[?(@.usageType=='" + usageType + "')].used");
+		return used.getFirst();
 	}
 
 	private int count(String table, String column, Object value) {
@@ -58,10 +65,10 @@ class AccountDeletionPurgeIntegrationTest extends ChatIntegrationSupport {
 			ask(user, shop.analysisId(), q("Question number " + i), null);
 		}
 		assertThat(used(user, "REPOSITORY_ANALYSIS")).isEqualTo(2);
-		assertThat(used(user, "AI_QUERY")).isEqualTo(3);
 		assertThat(graphNodes(shop.analysisId())).isPositive();
 		assertThat(count("code_chunks", "analysis_id", shop.analysisId())).isPositive();
 		assertThat(conversationRows(shop.analysisId())).isPositive();
+		assertThat(count("ai_user_keys", "user_id", user.getId())).isEqualTo(1);
 
 		MvcResult deleted = deleteAccount(user);
 
@@ -76,14 +83,13 @@ class AccountDeletionPurgeIntegrationTest extends ChatIntegrationSupport {
 			assertThat(storedMessages(id)).isZero();
 		}
 		assertThat(count("pending_graph_purges", "1", 1)).isZero();
+		assertThat(count("ai_user_keys", "user_id", user.getId())).isZero(); // the encrypted provider key went with the account
 		// no credit came back: the ledger equals what was used before the deletion
 		String key = ledger.emailKey(user.getEmail());
 		assertThat(jdbc.queryForObject("SELECT used_count FROM usage_ledger WHERE identity_key = ? AND usage_type = 'REPOSITORY_ANALYSIS'", Integer.class, key)).isEqualTo(2);
-		assertThat(jdbc.queryForObject("SELECT used_count FROM usage_ledger WHERE identity_key = ? AND usage_type = 'AI_QUERY'", Integer.class, key)).isEqualTo(3);
 
 		User returned = userService.registerIfAbsent(user.getEmail(), "Back", passwordEncoder.encode(PASSWORD), Instant.now()).orElseThrow();
 		assertThat(used(returned, "REPOSITORY_ANALYSIS")).isEqualTo(2);
-		assertThat(used(returned, "AI_QUERY")).isEqualTo(3);
 		MvcResult refused = mockMvc.perform(post("/api/v1/analyses").header("Authorization", bearer(returned))
 				.contentType(MediaType.APPLICATION_JSON).content("{\"repositoryUrl\":\"" + SHOP + "\"}")).andReturn();
 		assertThat(refused.getResponse().getStatus()).isEqualTo(403);

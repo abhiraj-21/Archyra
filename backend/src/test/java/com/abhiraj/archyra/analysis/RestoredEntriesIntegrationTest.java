@@ -613,34 +613,21 @@ class RestoredEntriesIntegrationTest extends UsageIntegrationSupport {
 	}
 
 	@Test
-	void deletingAnAccountOverwritesTheWeeklyAskAiCountToo() throws Exception {
-		String email = "week-" + hex() + "@example.com";
-		User user = account(email);
-		transactions.executeWithoutResult(status -> {
-			usageService.lock(user.getId(), UsageType.AI_QUERY);
-			for (int i = 0; i < 5; i++) {
-				usageService.charge(user.getId(), UsageType.AI_QUERY);
-			}
-		});
-		deleteAccountWithPassword(user);
+	void theRetiredAskAiCountIsNeitherRecordedNorRestoredAndOldRowsStayAsTheyWere() throws Exception {
+		String email = "retired-" + hex() + "@example.com";
 		String key = ledger.emailKey(email);
-		assertThat(ledgerCount(key, UsageType.AI_QUERY)).isEqualTo(5);
+		// rows from the weekly allowance that "bring your own key" removed: readable, unused
+		jdbc.update("insert into usage_ledger (id, identity_key, usage_type, used_count, window_start, updated_at) values (?, ?, 'AI_QUERY', 7, now(), now())",
+				UUID.randomUUID(), key);
+		User user = account(email);
+		jdbc.update("insert into user_usage (id, user_id, usage_type, used_count, window_start, created_at, updated_at) values (?, ?, 'AI_QUERY', 4, now(), now(), now())",
+				UUID.randomUUID(), user.getId());
 
+		deleteAccountWithPassword(user);
+
+		assertThat(ledgerCount(key, UsageType.AI_QUERY)).isEqualTo(7); // left exactly as it was, not overwritten with 4
 		User returned = again(email);
-		assertThat(askAiUsed(returned)).isEqualTo(5);
-		// two questions fail and are refunded to the window they were charged in, as a real chat failure does
-		java.time.Instant window = jdbc.queryForObject("select window_start from user_usage where user_id = ? and usage_type = 'AI_QUERY'",
-				java.sql.Timestamp.class, returned.getId()).toInstant();
-		transactions.executeWithoutResult(status -> {
-			usageService.release(returned.getId(), UsageType.AI_QUERY, window);
-			usageService.release(returned.getId(), UsageType.AI_QUERY, window);
-		});
-		assertThat(askAiUsed(returned)).isEqualTo(3);
-
-		deleteAccountWithPassword(returned);
-
-		assertThat(ledgerCount(key, UsageType.AI_QUERY)).isEqualTo(3); // the current state, not the older 5
-		assertThat(askAiUsed(again(email))).isEqualTo(3);
+		assertThat(askAiUsed(returned)).isZero(); // and never restored
 	}
 
 	private int askAiUsed(User user) {

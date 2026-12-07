@@ -21,21 +21,23 @@ import com.google.genai.types.HttpOptions;
 import com.google.genai.types.HttpRetryOptions;
 
 /**
- * Gemini (Google AI Studio), the primary provider, through Spring AI's Google GenAI model built here explicitly (no
- * auto-configuration, so no default {@code ChatModel} exists for other code to pick up). The base URL, model and key come
- * from the provider's block {@code archyra.ai.providers.gemini.*}; there are no retries at any layer, because the gateway
- * decides about the fallback.
+ * Gemini (Google AI Studio) through Spring AI's Google GenAI model, built here for one request with the user's key (sent
+ * by the SDK as {@code x-goog-api-key}) and closed afterwards. No auto-configuration, so no default {@code ChatModel}
+ * exists for other code to pick up. No retries at any layer.
  */
 final class GeminiChatProvider implements ChatProvider {
 
 	private static final double TEMPERATURE = 0.2;
 
 	private final ProviderSettings settings;
+	private final ApiKey key;
+	private final String model;
 	private final AiProperties properties;
-	private volatile GoogleGenAiChatModel model;
 
-	GeminiChatProvider(ProviderSettings settings, AiProperties properties) {
+	GeminiChatProvider(ProviderSettings settings, ApiKey key, String model, AiProperties properties) {
 		this.settings = settings;
+		this.key = key;
+		this.model = model;
 		this.properties = properties;
 	}
 
@@ -55,14 +57,21 @@ final class GeminiChatProvider implements ChatProvider {
 	}
 
 	@Override
-	public void warmUp() {
-		model();
-	}
-
-	@Override
 	public LlmAnswer chat(LlmRequest request) {
-		try {
-			ChatResponse response = model().call(new Prompt(messages(request)));
+		HttpOptions http = HttpOptions.builder()
+				.baseUrl(settings.baseUrl())
+				.timeout((int) properties.timeout().read().toMillis())
+				.retryOptions(HttpRetryOptions.builder().attempts(1).build()) // one attempt, no retries
+				.build();
+		try (Client client = Client.builder().apiKey(key.reveal().strip()).httpOptions(http).build()) {
+			GoogleGenAiChatOptions options = GoogleGenAiChatOptions.builder()
+					.model(model)
+					.temperature(TEMPERATURE)
+					.maxOutputTokens(settings.maxOutputTokens())
+					.build();
+			GoogleGenAiChatModel chatModel = GoogleGenAiChatModel.builder().genAiClient(client).options(options)
+					.retryTemplate(new RetryTemplate(RetryPolicy.withMaxRetries(0))).build();
+			ChatResponse response = chatModel.call(new Prompt(messages(request)));
 			String text = AnswerText.clean(response == null || response.getResult() == null || response.getResult().getOutput() == null
 					? null : response.getResult().getOutput().getText());
 			if (text.isEmpty()) {
@@ -86,35 +95,5 @@ final class GeminiChatProvider implements ChatProvider {
 		}
 		messages.add(new UserMessage(request.userMessage()));
 		return messages;
-	}
-
-	private GoogleGenAiChatModel model() {
-		GoogleGenAiChatModel built = model;
-		if (built == null) {
-			synchronized (this) {
-				built = model;
-				if (built == null) {
-					built = build();
-					model = built;
-				}
-			}
-		}
-		return built;
-	}
-
-	private GoogleGenAiChatModel build() {
-		HttpOptions http = HttpOptions.builder()
-				.baseUrl(settings.baseUrl())
-				.timeout((int) properties.timeout().read().toMillis())
-				.retryOptions(HttpRetryOptions.builder().attempts(1).build()) // one attempt: the gateway owns fallback
-				.build();
-		Client client = Client.builder().apiKey(settings.apiKey()).httpOptions(http).build();
-		GoogleGenAiChatOptions options = GoogleGenAiChatOptions.builder()
-				.model(settings.model())
-				.temperature(TEMPERATURE)
-				.maxOutputTokens(properties.answer().maxOutputTokens())
-				.build();
-		return GoogleGenAiChatModel.builder().genAiClient(client).options(options)
-				.retryTemplate(new RetryTemplate(RetryPolicy.withMaxRetries(0))).build();
 	}
 }

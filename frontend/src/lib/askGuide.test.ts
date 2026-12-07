@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { GraphResponse } from '@/api/types';
-import { buildExamples, COUNTING_NOTE, FALLBACK_CLASS, FALLBACK_MODULE, largestModule, mostDependedOnClass, WONT_WORK } from './askGuide';
+import { buildExamples, PROVIDER_NOTE, FALLBACK_CLASS, FALLBACK_MODULE, largestModule, mostDependedOnClass, WONT_WORK } from './askGuide';
 
 // Small inline inputs for the pure builder only.
 const graph: GraphResponse = {
@@ -117,10 +117,11 @@ describe('the guide’s words', () => {
     }
   });
 
-  it('says honestly what counts, in the spec’s words, and holds no number', () => {
-    expect(COUNTING_NOTE).toBe(
-      'A question that reaches the AI uses one of your questions, even if the answer is "I can\'t tell". A question with no match in this repository is stopped first and isn\'t counted.',
+  it('says honestly what is sent and to whom, holds no number and names no provider', () => {
+    expect(PROVIDER_NOTE).toBe(
+      'Questions are sent to your AI provider and use your own quota, even if the answer is "I can\'t tell". A question with nothing relevant in this repository is stopped first and is not sent.',
     );
-    expect(COUNTING_NOTE).not.toMatch(/\d/);
+    expect(PROVIDER_NOTE).not.toMatch(/\d/);
+    expect(PROVIDER_NOTE).not.toMatch(/credit|allowance|per week|counted/i);
   });
 });

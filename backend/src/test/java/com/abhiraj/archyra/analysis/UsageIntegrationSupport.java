@@ -22,7 +22,7 @@ import com.abhiraj.archyra.mail.MailTestConfig;
 @Import({ TestcontainersConfiguration.class, MailTestConfig.class })
 @ActiveProfiles("test")
 @TestPropertySource(properties = {
-		"archyra.usage.free-tier.repository-analysis-limit=5", "archyra.usage.free-tier.ai-query-limit=20" })
+		"archyra.usage.free-tier.repository-analysis-limit=5" })
 abstract class UsageIntegrationSupport extends UsageFixtures {
 
 	@MockitoBean

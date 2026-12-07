@@ -1,4 +1,4 @@
-import type { ChatSource, UsageEntry } from '@/api/types';
+import type { ChatSource } from '@/api/types';
 
 /** The backend rejects longer messages (archyra.ai.limits.message-max-chars); the counter shows near it. */
 export const MESSAGE_MAX_CHARS = 2000;
@@ -161,32 +161,9 @@ export function retrySeconds(retryAfter: number | undefined): number {
   return Math.min(MAX_RETRY_SECONDS, Math.ceil(retryAfter));
 }
 
-export const LOW_QUESTIONS_LEFT = 3;
-
-export interface UsageLabel {
-  text: string;
-  tone: 'normal' | 'warn' | 'full';
-  /** What the free plan includes, for the counting note and the guide ("15 free questions per week, ..."); null for PREMIUM. */
-  allowance: string | null;
-}
-
-/** "15 free questions per week" and when they come back. The number is the server's limit, never a literal here. */
-export function allowanceNote(limit: number): string {
-  return `The free plan includes ${limit} free ${limit === 1 ? 'question' : 'questions'} per week, and they reset every Monday.`;
-}
-
-/** "13 of 15 questions left this week" for FREE, "Unlimited" for PREMIUM; the numbers are always the server's. */
-export function questionsLabel(entry: Pick<UsageEntry, 'limit' | 'remaining' | 'limitReached'>): UsageLabel {
-  if (entry.limit === null || entry.remaining === null) return { text: 'Unlimited questions', tone: 'normal', allowance: null };
-  const allowance = allowanceNote(entry.limit);
-  if (entry.limitReached || entry.remaining <= 0) return { text: 'No questions left this week', tone: 'full', allowance };
-  const text = `${entry.remaining} of ${entry.limit} questions left this week`;
-  return { text, tone: entry.remaining <= LOW_QUESTIONS_LEFT ? 'warn' : 'normal', allowance };
-}
-
 /**
  * How the provider that answered is described: by its display name, which the server resolves from its configuration (the
- * chain is configurable, so no provider is named here). The id stands in when a name is missing; null when there is neither.
+ * providers are configuration, so none is named here). The id stands in when a name is missing; null when there is neither.
  */
 export function providerNote(providerName: string | null | undefined, provider?: string | null): string | null {
   const label = (providerName ?? '').trim() || (provider ?? '').trim();

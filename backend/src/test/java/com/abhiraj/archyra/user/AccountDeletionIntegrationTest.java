@@ -48,12 +48,11 @@ import com.jayway.jsonpath.JsonPath;
 @AutoConfigureMockMvc
 @Import({ TestcontainersConfiguration.class, MailTestConfig.class, MovableClockConfig.class })
 @ActiveProfiles("test")
-@TestPropertySource(properties = { "archyra.usage.free-tier.repository-analysis-limit=3", "archyra.usage.free-tier.ai-query-limit=4" })
+@TestPropertySource(properties = "archyra.usage.free-tier.repository-analysis-limit=3")
 class AccountDeletionIntegrationTest {
 
 	private static final String PASSWORD = "correct horse battery";
 	private static final int ANALYSES = 3;
-	private static final int QUESTIONS = 4;
 
 	@Autowired
 	MockMvc mockMvc;
@@ -82,9 +81,6 @@ class AccountDeletionIntegrationTest {
 	@Autowired
 	MovableClock clock;
 
-	/** Wednesday 2026-11-18 15:30 in Kolkata (the reset zone); the week ends on Monday 2026-11-23 00:00 IST. */
-	private static final Instant WEDNESDAY = Instant.parse("2026-11-18T10:00:00Z");
-	private static final Instant NEXT_MONDAY = Instant.parse("2026-11-22T18:30:00Z");
 
 	@BeforeEach
 	void realTimeUnlessATestMovesIt() {
@@ -167,7 +163,6 @@ class AccountDeletionIntegrationTest {
 		String email = uniqueEmail();
 		User user = passwordUser(email);
 		consume(user, UsageType.REPOSITORY_ANALYSIS, ANALYSES);
-		consume(user, UsageType.AI_QUERY, QUESTIONS);
 		String oldToken = bearer(user);
 
 		MvcResult deleted = deleteWithPassword(user, PASSWORD);
@@ -180,7 +175,6 @@ class AccountDeletionIntegrationTest {
 
 		User returned = userService.registerIfAbsent(email, "Returning", passwordEncoder.encode(PASSWORD), Instant.now()).orElseThrow();
 		assertThat(used(returned.getId(), UsageType.REPOSITORY_ANALYSIS)).isEqualTo(ANALYSES);
-		assertThat(used(returned.getId(), UsageType.AI_QUERY)).isEqualTo(QUESTIONS);
 		MvcResult refused = postAs(returned, "/api/v1/analyses", "{\"repositoryUrl\":\"https://github.com/example/anything\"}");
 		assertThat(refused.getResponse().getStatus()).isEqualTo(403);
 		assertThat(code(refused)).isEqualTo("USAGE_LIMIT_EXCEEDED");
@@ -194,90 +188,30 @@ class AccountDeletionIntegrationTest {
 				.content("{\"password\":\"" + PASSWORD + "\"}")).andReturn().getResponse().getStatus()).isEqualTo(401);
 	}
 
-	// ---- the weekly Ask AI allowance (spec/weekly-ask-ai-limit) ------------------------------------------
+	// ---- the retired Ask AI count ("bring your own key") -------------------------------------------
 
 	@Test
-	void anExhaustedWeeklyAllowanceSurvivesDeletionInTheSameWeekAndIsZeroAfterTheNextMonday() throws Exception {
-		clock.setTo(WEDNESDAY);
-		String sameWeekEmail = uniqueEmail();
-		User sameWeek = passwordUser(sameWeekEmail);
-		consume(sameWeek, UsageType.AI_QUERY, QUESTIONS);
-		consume(sameWeek, UsageType.REPOSITORY_ANALYSIS, ANALYSES);
-		String nextWeekEmail = uniqueEmail();
-		User nextWeek = passwordUser(nextWeekEmail);
-		consume(nextWeek, UsageType.AI_QUERY, QUESTIONS);
-		consume(nextWeek, UsageType.REPOSITORY_ANALYSIS, ANALYSES);
-		assertThat(deleteWithPassword(sameWeek, PASSWORD).getResponse().getStatus()).isEqualTo(204);
-		assertThat(deleteWithPassword(nextWeek, PASSWORD).getResponse().getStatus()).isEqualTo(204);
-
-		clock.setTo(NEXT_MONDAY.minusSeconds(1)); // Sunday 23:59:59, still the same week
-		User stillThisWeek = userService.registerIfAbsent(sameWeekEmail, "Returning", passwordEncoder.encode(PASSWORD), clock.instant()).orElseThrow();
-		assertThat(used(stillThisWeek.getId(), UsageType.AI_QUERY)).isEqualTo(QUESTIONS); // still at the limit
-		assertThat(used(stillThisWeek.getId(), UsageType.REPOSITORY_ANALYSIS)).isEqualTo(ANALYSES);
-
-		clock.setTo(NEXT_MONDAY); // Monday 00:00 sharp
-		User afterTheReset = userService.registerIfAbsent(nextWeekEmail, "Returning", passwordEncoder.encode(PASSWORD), clock.instant()).orElseThrow();
-		assertThat(used(afterTheReset.getId(), UsageType.AI_QUERY)).isZero(); // the old week restores nothing
-		assertThat(used(afterTheReset.getId(), UsageType.REPOSITORY_ANALYSIS)).isEqualTo(ANALYSES); // a lifetime count is unchanged
-	}
-
-	@Test
-	void theLedgerStoresTheWindowOfAWeeklyCountAndNoneForALifetimeCount() throws Exception {
-		clock.setTo(WEDNESDAY);
+	void anOldAskAiLedgerEntryIsLeftAsItIsAndRestoresNothing() throws Exception {
 		String email = uniqueEmail();
-		User user = passwordUser(email);
-		consume(user, UsageType.AI_QUERY, 2);
-		consume(user, UsageType.REPOSITORY_ANALYSIS, 1);
-
-		deletedAndRegisteredAgain(user, email);
-
-		assertThat(jdbc.queryForObject("SELECT window_start FROM usage_ledger WHERE identity_key = ? AND usage_type = 'AI_QUERY'",
-				java.sql.Timestamp.class, ledger.emailKey(email)).toInstant()).isEqualTo(Instant.parse("2026-11-15T18:30:00Z"));
-		assertThat(jdbc.queryForObject("SELECT window_start FROM usage_ledger WHERE identity_key = ? AND usage_type = 'REPOSITORY_ANALYSIS'",
-				java.sql.Timestamp.class, ledger.emailKey(email))).isNull();
-	}
-
-	@Test
-	void aLedgerEntryFromBeforeTheChangeRestoresNothingForAskAiAndStillRestoresAnalyses() throws Exception {
-		String email = uniqueEmail();
-		jdbc.update("INSERT INTO usage_ledger (id, identity_key, usage_type, used_count, updated_at) VALUES (?, ?, 'AI_QUERY', 20, now())",
-				UUID.randomUUID(), ledger.emailKey(email)); // a lifetime count of 20, no window
+		jdbc.update("INSERT INTO usage_ledger (id, identity_key, usage_type, used_count, window_start, updated_at) VALUES (?, ?, 'AI_QUERY', 20, now(), now())",
+				UUID.randomUUID(), ledger.emailKey(email));
 		jdbc.update("INSERT INTO usage_ledger (id, identity_key, usage_type, used_count, updated_at) VALUES (?, ?, 'REPOSITORY_ANALYSIS', 2, now())",
 				UUID.randomUUID(), ledger.emailKey(email));
 
 		User returned = userService.registerIfAbsent(email, "Returning", passwordEncoder.encode(PASSWORD), Instant.now()).orElseThrow();
 
-		assertThat(used(returned.getId(), UsageType.AI_QUERY)).isZero(); // nobody inherits a lifetime count of 20
 		assertThat(used(returned.getId(), UsageType.REPOSITORY_ANALYSIS)).isEqualTo(2);
-	}
-
-	@Test
-	void aNewerWeeksCountReplacesAnOlderLedgerEntry() throws Exception {
-		clock.setTo(WEDNESDAY);
-		String email = uniqueEmail();
-		User first = passwordUser(email);
-		consume(first, UsageType.AI_QUERY, QUESTIONS); // the week of 16 Nov: 4
-		assertThat(deleteWithPassword(first, PASSWORD).getResponse().getStatus()).isEqualTo(204);
-		clock.setTo(NEXT_MONDAY.plus(java.time.Duration.ofDays(1))); // the week of 23 Nov
-		User second = userService.registerIfAbsent(email, "Returning", passwordEncoder.encode(PASSWORD), clock.instant()).orElseThrow();
-		second.markEmailVerified();
-		second = userService.save(second);
-		assertThat(used(second.getId(), UsageType.AI_QUERY)).isZero();
-		consume(second, UsageType.AI_QUERY, 2);
-		assertThat(deleteWithPassword(second, PASSWORD).getResponse().getStatus()).isEqualTo(204);
-
-		User third = userService.registerIfAbsent(email, "Returning", passwordEncoder.encode(PASSWORD), clock.instant()).orElseThrow();
-
-		assertThat(used(third.getId(), UsageType.AI_QUERY)).isEqualTo(2); // this week's 2, replacing last week's 4
+		assertThat(jdbc.queryForObject("SELECT count(*) FROM user_usage WHERE user_id = ? AND usage_type = 'AI_QUERY'", Integer.class,
+				returned.getId())).isZero();
 		assertThat(jdbc.queryForObject("SELECT used_count FROM usage_ledger WHERE identity_key = ? AND usage_type = 'AI_QUERY'", Integer.class,
-				ledger.emailKey(email))).isEqualTo(2);
+				ledger.emailKey(email))).isEqualTo(20); // readable, unused
 	}
 
 	@Test
 	void theLedgerHoldsOnlyKeyedHashesAndCountsAndNoZeroRows() throws Exception {
 		String email = uniqueEmail();
 		User user = passwordUser(email);
-		consume(user, UsageType.REPOSITORY_ANALYSIS, 2); // AI_QUERY is never used
+		consume(user, UsageType.REPOSITORY_ANALYSIS, 2);
 
 		deletedAndRegisteredAgain(user, email);
 
@@ -299,7 +233,6 @@ class AccountDeletionIntegrationTest {
 
 		assertThat(ledgerRows(ledger.emailKey(email))).isZero();
 		assertThat(used(returned.getId(), UsageType.REPOSITORY_ANALYSIS)).isZero();
-		assertThat(used(returned.getId(), UsageType.AI_QUERY)).isZero();
 	}
 
 	// ---- email variants ------------------------------------------------------------------------
@@ -309,12 +242,10 @@ class AccountDeletionIntegrationTest {
 		String id = hex();
 		User user = passwordUser("first.last" + id + "@gmail.com");
 		consume(user, UsageType.REPOSITORY_ANALYSIS, 2);
-		consume(user, UsageType.AI_QUERY, 3);
 
 		User returned = deletedAndRegisteredAgain(user, "FirstLast" + id + "+promo@GoogleMail.com");
 
 		assertThat(used(returned.getId(), UsageType.REPOSITORY_ANALYSIS)).isEqualTo(2);
-		assertThat(used(returned.getId(), UsageType.AI_QUERY)).isEqualTo(3);
 	}
 
 	@Test
@@ -339,7 +270,6 @@ class AccountDeletionIntegrationTest {
 		User user = passwordUser(uniqueEmail());
 		userService.link(user, Provider.GOOGLE, sub, "old@example.com");
 		consume(user, UsageType.REPOSITORY_ANALYSIS, 3);
-		consume(user, UsageType.AI_QUERY, 2);
 		assertThat(deleteWithPassword(user, PASSWORD).getResponse().getStatus()).isEqualTo(204);
 
 		User other = userService.registerIfAbsent(uniqueEmail(), "Other Email", passwordEncoder.encode(PASSWORD), Instant.now()).orElseThrow();
@@ -348,7 +278,6 @@ class AccountDeletionIntegrationTest {
 
 		assertThat(result).isEqualTo(IdentityLinkService.LinkResult.LINKED);
 		assertThat(used(other.getId(), UsageType.REPOSITORY_ANALYSIS)).isEqualTo(3);
-		assertThat(used(other.getId(), UsageType.AI_QUERY)).isEqualTo(2);
 	}
 
 	@Test
@@ -357,7 +286,6 @@ class AccountDeletionIntegrationTest {
 		String sub = "google-" + hex();
 		User user = googleOnlyUser(email, sub);
 		consume(user, UsageType.REPOSITORY_ANALYSIS, 3);
-		consume(user, UsageType.AI_QUERY, 1);
 
 		assertThat(requestLink(user).getResponse().getStatus()).isEqualTo(202);
 		RecordingEmailService.Sent sent = mail.lastTo(email);
@@ -372,7 +300,6 @@ class AccountDeletionIntegrationTest {
 		User back = googleOnlyUser(email, sub);
 		assertThat(back.getId()).isNotEqualTo(user.getId());
 		assertThat(used(back.getId(), UsageType.REPOSITORY_ANALYSIS)).isEqualTo(3);
-		assertThat(used(back.getId(), UsageType.AI_QUERY)).isEqualTo(1);
 	}
 
 	// ---- the rules ----------------------------------------------------------------------------
@@ -391,7 +318,6 @@ class AccountDeletionIntegrationTest {
 		User ai = passwordUser(uniqueEmail());
 		userService.link(ai, Provider.GITHUB, github, null);
 		consume(ai, UsageType.REPOSITORY_ANALYSIS, 1);
-		consume(ai, UsageType.AI_QUERY, 3);
 		for (User gone : List.of(low, big, ai)) {
 			assertThat(deleteWithPassword(gone, PASSWORD).getResponse().getStatus()).isEqualTo(204);
 		}
@@ -407,7 +333,6 @@ class AccountDeletionIntegrationTest {
 		linking.link(fresh.getId(), new IdentityLinkService.ProviderIdentityDetails(Provider.GOOGLE, bigGoogle, null, null));
 		linking.link(fresh.getId(), new IdentityLinkService.ProviderIdentityDetails(Provider.GITHUB, github, null, null));
 		assertThat(used(fresh.getId(), UsageType.REPOSITORY_ANALYSIS)).isEqualTo(2); // max(2, 1)
-		assertThat(used(fresh.getId(), UsageType.AI_QUERY)).isEqualTo(3);
 	}
 
 	@Test
@@ -578,7 +503,7 @@ class AccountDeletionIntegrationTest {
 	void loginAnswersTheSameWhetherOrNotTheLedgerKnowsTheAddress() throws Exception {
 		String remembered = uniqueEmail();
 		User user = passwordUser(remembered);
-		consume(user, UsageType.AI_QUERY, 1);
+		consume(user, UsageType.REPOSITORY_ANALYSIS, 1);
 		assertThat(deleteWithPassword(user, PASSWORD).getResponse().getStatus()).isEqualTo(204);
 
 		MvcResult remembered401 = login(remembered);
